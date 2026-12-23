@@ -1,0 +1,31 @@
+# ---- 本机私有配置：永不入库 ----
+planets.json
+recent-opens.json
+_backups/
+*.lnk
+
+# 其他机器的配置变体（保留示例）
+planets.*.json
+!planets.example.json
+
+# ---- 示例占位目录（由 初始化配置.cmd 生成，不入库）----
+demo/
+
+# ---- 运行 / 构建垃圾 ----
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 历史快照与文档 ----
+*.zip
+历史版本/
+评审和规划/
+research-reports/
+.loomy-skill-*/
+
+# ---- 本机私有数据（批 3/4 新增） ----
+presets/
+open-metrics.json
