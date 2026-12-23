@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#070b17">
+<title>太阳系 · 中枢总入口</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='24' fill='none' stroke='%237cc4ff' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='13' fill='%23ffd166'/%3E%3Ccircle cx='54' cy='24' r='5' fill='%237cc4ff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="太阳系.css">
+</head>
+<body>
+<a class="skip-link" href="#hub-panel">跳到中枢列表</a>
+<p class="ver-banner" id="ver-banner" role="alert" hidden></p>
+
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand">
+      <h1>太阳系</h1>
+      <div class="brand-meta">
+        <p class="sub" id="machine-label">中枢总入口</p>
+        <p class="current" id="current-planet" hidden></p>
+      </div>
+    </div>
+    <div class="actions" role="group" aria-label="页面操作">
+      <span class="launcher-state" id="launcher-state" role="status" aria-live="polite">
+        <span class="led" aria-hidden="true"></span>
+        <span class="txt" id="launcher-text">启动器连接中…</span>
+      </span>
+      <span class="app-ver" id="app-ver" title="页面版本">v0.1.1 Build-221222.4</span>
+      <label class="switch" for="chk-gravity">
+        <input type="checkbox" id="chk-gravity">
+        <span>引力（草案）</span>
+      </label>
+      <button type="button" class="btn" id="btn-refresh">刷新状态</button>
+      <button type="button" class="btn" id="btn-list" aria-expanded="true" aria-controls="hub-panel">列表与搜索</button>
+    </div>
+  </header>
+
+  <main class="main with-panel">
+    <section class="stage" aria-label="太阳系地图">
+      <svg id="sky" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid meet" role="group" aria-labelledby="sky-title sky-desc">
+        <title id="sky-title">太阳系中枢地图</title>
+        <desc id="sky-desc">每颗行星代表一个中枢。悬停看名称与状态，点击或按回车打开；找不到时用列表与搜索。</desc>
+      </svg>
+      <div class="tip" id="tip" hidden></div>
+      <p class="hint">悬停看名称与状态；右下角切「运行 / 预览 / 编辑」；按 <kbd>/</kbd> 搜索，<kbd>1</kbd>–<kbd>6</kbd> 打开前 6 颗主行星，<kbd>Esc</kbd> 关面板。</p>
+      <p class="legend" id="gravity-legend" hidden>引力定义待定：当前虚线只画 planets.json 里的候选关系，不代表最终结论。</p>
+    </section>
+
+    <aside class="panel" id="hub-panel" aria-label="中枢列表与搜索">
+      <div class="panel-head">
+        <h2 class="sr-only">中枢列表与搜索</h2>
+        <label class="search-label" for="search">搜索中枢</label>
+        <input id="search" name="q" type="search" placeholder="输入名称、别名或路径，例如 工作台…" autocomplete="off" spellcheck="false">
+        <div class="panel-tools">
+          <label class="check" for="chk-only-lit">
+            <input type="checkbox" id="chk-only-lit">
+            <span>只看已点亮</span>
+          </label>
+        </div>
+      </div>
+      <p class="panel-meta" id="panel-meta"></p>
+      <div class="recent" id="recent" role="group" aria-label="最近打开" hidden></div>
+      <p class="palette-legend" id="palette-legend" hidden></p>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="中枢列表">
+        <table class="hub-table">
+          <colgroup>
+            <col>
+            <col class="c-tier">
+            <col class="c-status">
+            <col class="c-act">
+          </colgroup>
+          <thead>
+            <tr>
+              <th scope="col">名称</th>
+              <th scope="col">级别</th>
+              <th scope="col">状态</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody id="hub-rows"></tbody>
+        </table>
+      </div>
+      <p class="panel-empty" id="panel-empty" hidden>没有匹配的中枢，换个关键词试试。</p>
+    </aside>
+  </main>
+</div>
+
+<aside class="drawer" id="detail-panel" aria-label="星球详情与编辑" hidden>
+  <div class="drawer-head">
+    <div class="drawer-heading">
+      <h2 id="detail-title">星球</h2>
+      <p class="drawer-sub" id="detail-sub"></p>
+    </div>
+    <button type="button" class="icon-btn" id="btn-detail-close" aria-label="关闭详情面板">×</button>
+  </div>
+  <div class="drawer-body" id="detail-body"></div>
+</aside>
+
+<div class="dock" id="mode-dock" role="group" aria-label="页面模式与新建">
+  <div class="dock-modes" role="group" aria-label="切换模式">
+    <button type="button" class="dock-btn is-active" data-mode="run" aria-pressed="true">运行</button>
+    <button type="button" class="dock-btn" data-mode="preview" aria-pressed="false">预览</button>
+    <button type="button" class="dock-btn" data-mode="edit" aria-pressed="false">编辑</button>
+  </div>
+  <button type="button" class="dock-new" id="btn-new-planet" hidden>＋ 新建星球</button>
+  <p class="dock-hint" id="mode-hint">点击星球直接打开</p>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="太阳系.js"></script>
+</body>
+</html>
