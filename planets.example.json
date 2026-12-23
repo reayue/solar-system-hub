@@ -1,0 +1,232 @@
+{
+  "schema": "solar-system/planets@0.2",
+  "machine": "demo",
+  "label": "示例星域",
+  "updated": "2026-12-23",
+  "root": ".",
+  "sun": {
+    "id": "sun",
+    "label": "太初总枢",
+    "note": "太阳＝总控台：单击开「中枢设置」· 双击开文档库（dblclick，示例改成你的 Obsidian 库名）",
+    "entry": null,
+    "dblclick": {
+      "type": "obsidian",
+      "vault": "你的库名"
+    }
+  },
+  "tiers": {
+    "major": {
+      "label": "主行星",
+      "meaning": "有独立入口页或本地服务、持续运营、最常用",
+      "size": 1.6,
+      "color": "#ffd166"
+    },
+    "standard": {
+      "label": "行星",
+      "meaning": "长期存在、有目录有内容，但没有独立服务或属低频",
+      "size": 1.0,
+      "color": "#7cc4ff"
+    },
+    "draft": {
+      "label": "未点亮",
+      "meaning": "空目录 / 占位 / 尚未启用",
+      "size": 0.55,
+      "color": "#6b7280"
+    }
+  },
+  "palettes": {
+    "cognition": {
+      "label": "玄览 / 认知与知识",
+      "color": "#7cc4ff"
+    },
+    "build": {
+      "label": "造物 / 生产与工程",
+      "color": "#5eead4"
+    },
+    "life": {
+      "label": "生息 / 生活与资源",
+      "color": "#c4b5fd"
+    }
+  },
+  "planets": [
+    {
+      "id": "workbench",
+      "name": "万枢殿",
+      "tier": "major",
+      "orbit": 1.0,
+      "size": 1.5,
+      "color": "#ffd166",
+      "status": "folder",
+      "path": "demo/万枢殿",
+      "entry": {
+        "type": "folder",
+        "target": "demo/万枢殿"
+      },
+      "note": "示例行星：点一下打开目录。把 path / entry 改成你自己的目录即可。",
+      "satellites": [
+        {
+          "id": "workbench-records",
+          "name": "策府",
+          "path": "demo/万枢殿/策府"
+        },
+        {
+          "id": "workbench-plan",
+          "name": "庙算",
+          "path": "demo/万枢殿/庙算"
+        }
+      ],
+      "aliases": [
+        "工作台",
+        "万枢殿"
+      ]
+    },
+    {
+      "id": "forge",
+      "name": "织星台",
+      "tier": "major",
+      "orbit": 1.6,
+      "size": 1.45,
+      "color": "#5eead4",
+      "status": "service",
+      "path": "demo/织星台",
+      "entry": {
+        "type": "cmd+web",
+        "url": "http://127.0.0.1:8787"
+      },
+      "note": "示例：本地服务。url 探活决定行星亮不亮；把 url 换成你自己的本地服务地址。",
+      "satellites": [],
+      "aliases": [
+        "本地服务"
+      ]
+    },
+    {
+      "id": "archive",
+      "name": "紫微垣",
+      "tier": "major",
+      "orbit": 2.25,
+      "size": 1.2,
+      "color": "#c4b5fd",
+      "status": "folder",
+      "path": "demo/紫微垣",
+      "entry": {
+        "type": "folder",
+        "target": "demo/紫微垣"
+      },
+      "note": "示例：知识库。也可以把 entry 改成 {\"type\":\"obsidian\",\"vault\":\"你的库名\"} 用 Obsidian 打开。",
+      "satellites": [
+        {
+          "id": "archive-log",
+          "name": "星录",
+          "path": "demo/紫微垣/星录"
+        }
+      ],
+      "aliases": [
+        "知识库"
+      ]
+    },
+    {
+      "id": "council",
+      "name": "太微垣",
+      "tier": "standard",
+      "orbit": 2.85,
+      "size": 1.05,
+      "color": "#7cc4ff",
+      "status": "folder",
+      "path": "demo/太微垣",
+      "entry": {
+        "type": "folder",
+        "target": "demo/太微垣"
+      },
+      "note": "示例行星：有目录就亮；把 path 指向自己的目录即可。",
+      "satellites": [],
+      "aliases": [
+        "规划"
+      ]
+    },
+    {
+      "id": "market",
+      "name": "天市垣",
+      "tier": "standard",
+      "orbit": 3.4,
+      "size": 1.0,
+      "color": "#5eead4",
+      "status": "folder",
+      "path": "demo/天市垣",
+      "entry": {
+        "type": "folder",
+        "target": "demo/天市垣"
+      },
+      "note": "示例行星：资源 / 素材目录。",
+      "satellites": [],
+      "aliases": [
+        "资源"
+      ]
+    },
+    {
+      "id": "observatory",
+      "name": "观星台",
+      "tier": "standard",
+      "orbit": 3.95,
+      "size": 1.0,
+      "color": "#7cc4ff",
+      "status": "folder",
+      "path": "demo/观星台",
+      "entry": {
+        "type": "folder",
+        "target": "demo/观星台"
+      },
+      "note": "示例行星：也可以把 entry 改成 {\"type\":\"file\",\"target\":\"demo/观星台/你的页面.html\"} 打开本地入口页。",
+      "satellites": [],
+      "aliases": [
+        "观测"
+      ]
+    },
+    {
+      "id": "abyss",
+      "name": "归墟",
+      "tier": "draft",
+      "orbit": 4.5,
+      "size": 0.55,
+      "color": "#6b7280",
+      "status": "empty",
+      "path": "demo/归墟",
+      "entry": null,
+      "note": "还没启用的目录：暗着显示在柯伊伯带，不抢注意力。",
+      "satellites": [],
+      "aliases": []
+    },
+    {
+      "id": "chaos",
+      "name": "鸿蒙",
+      "tier": "draft",
+      "orbit": 4.8,
+      "size": 0.55,
+      "color": "#6b7280",
+      "status": "empty",
+      "path": "demo/鸿蒙",
+      "entry": null,
+      "note": "占位 / 空目录示例：tier 为 draft 的星球都画在外圈柯伊伯带。",
+      "satellites": [],
+      "aliases": []
+    }
+  ],
+  "gravities": [
+    {
+      "a": "workbench",
+      "b": "archive",
+      "strength": 3,
+      "note": "示例候选引力：万枢殿与紫微垣"
+    }
+  ],
+  "excluded": [
+    {
+      "name": "太阳系",
+      "reason": "本系统自身"
+    }
+  ],
+  "gravity": {
+    "status": "decided",
+    "note": "引力＝太阳吸行星（径向线）+ 行星吸卫星（轨道环），引力线默认关闭；gravities 里旧的行星↔行星候选线已弃用（保留读入、不再绘制）",
+    "decided": true
+  }
+}
