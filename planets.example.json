@@ -1,12 +1,12 @@
 {
-  "schema": "solar-system/planets@0.4",
+  "schema": "solar-system/planets@0.5",
   "machine": "demo",
   "label": "示例机",
   "system": {
     "title": "太阳系",
     "subtitle": "示例机"
   },
-  "updated": "2026-12-23",
+  "updated": "2026-12-26",
   "root": ".",
   "sun": {
     "id": "sun",
@@ -235,5 +235,6 @@
     "status": "decided",
     "note": "引力＝太阳吸行星（径向线）+ 行星吸卫星（轨道环），引力线默认关闭；gravities 里旧的行星↔行星候选线已弃用（保留读入、不再绘制）",
     "decided": true
-  }
+  },
+  "blackhole": []
 }
