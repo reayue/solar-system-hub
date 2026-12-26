@@ -13,6 +13,18 @@
 
 > 当前版本 **v0.1.5**（Windows 10/11 + Python 3.9+）
 
+界面截图（示例星域，也就是 `初始化配置.cmd` 建出来的那 8 颗行星）：
+
+![示例星域：悬停「本地服务」，显示状态与入口](docs/shot-starmap.png)
+![星球视图（星穹）：球体、卫星轨道与资源点](docs/shot-planetview.png)
+![黑洞世界：回收站与流放区，磁盘目录不动](docs/shot-blackhole.png)
+
+## 跟网页导航页有什么不一样
+
+Homepage、Homer、Sun-Panel 那类工具管的是服务器 / NAS 上的网页书签，要 Docker，页面得一直有个服务撑着。
+太阳系管的是你自己这台电脑：目录、文件、本地服务三合一，点一下本地服务会先帮你把它拉起来，再打开页面。
+只监听 `127.0.0.1`、不引外链、零依赖，一个 `planets.json` 就是全部配置。
+
 ---
 
 ## 快速开始
@@ -160,7 +172,7 @@ solar-system-hub/
 ├─ 启动-太阳系.cmd           # Windows 一键启动
 ├─ 初始化配置.cmd            # 首次生成 planets.json（从示例复制）
 ├─ planets.example.json     # 配置示例
-└─ docs/demo.gif            # README 顶部的演示动图
+└─ docs/                    # README 用图：demo.gif 演示动图 + 3 张界面截图（shot-starmap / shot-planetview / shot-blackhole）
 
 运行时生成、不入库：planets.json（你自己的配置）、demo/、presets/、tex/、_backups/、recent-opens.json、open-metrics.json
 ```
@@ -183,6 +195,19 @@ solar-system-hub/
 ## 贡献
 
 发现 BUG 或想加功能，直接提 [Issue](https://github.com/reayue/solar-system-hub/issues)；想提 PR 前先在 Issue 里说一声。项目没有测试脚本，验证方式就是本地起启动器点一遍。
+
+## English
+
+A local-first launcher for Windows. Every folder, file, Obsidian vault or local service becomes a planet orbiting the sun: hover to see its state, click to open it (a local service is started for you if it isn't running), press `/` to search.
+
+- Never leaves `127.0.0.1`: no external requests, no telemetry.
+- Zero dependencies: Python 3 standard library plus one HTML/CSS/JS page, no build step, no CDN.
+- One `planets.json` is the whole configuration.
+- Windows 10/11, Python 3.9+.
+
+Quick start: install Python 3 → double-click `初始化配置.cmd` (copies the example config and creates a `demo/` folder) → double-click `启动-太阳系.cmd` → open http://127.0.0.1:8799.
+
+MIT licensed. Issues in English are welcome.
 
 ## 许可
 
