@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#070b17">
 <title>太阳系 · 中枢总入口</title>
@@ -13,6 +13,19 @@
 <body>
 <a class="skip-link" href="#hub-panel">跳到中枢列表</a>
 <p class="ver-banner" id="ver-banner" role="alert" hidden></p>
+
+<section class="gate" id="gate" hidden aria-labelledby="gate-title">
+  <div class="gate-card">
+    <h2 id="gate-title">手机端访问口令</h2>
+    <p class="gate-desc">请输入电脑上「启动-太阳系.cmd」窗口里显示的 6 位手机口令。手机端只读遥控：能看状态、能叫电脑打开中枢，不能改配置。</p>
+    <form class="gate-form" id="gate-form" novalidate>
+      <label for="gate-code">6 位口令</label>
+      <input id="gate-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" spellcheck="false" placeholder="例如 123456…">
+      <button type="submit" class="btn btn-primary" id="gate-submit">进入</button>
+    </form>
+    <p class="gate-err" id="gate-err" role="alert"></p>
+  </div>
+</section>
 
 <div class="app" id="app">
   <header class="topbar">
@@ -24,11 +37,12 @@
       </div>
     </div>
     <div class="actions" role="group" aria-label="页面操作">
+      <span class="remote-badge" id="remote-badge" hidden>手机只读 · 遥控</span>
       <span class="launcher-state" id="launcher-state" role="status" aria-live="polite">
         <span class="led" aria-hidden="true"></span>
         <span class="txt" id="launcher-text">启动器连接中…</span>
       </span>
-      <span class="app-ver" id="app-ver" title="页面版本">v0.1.3 Build-261223.8</span>
+      <span class="app-ver" id="app-ver" title="页面版本">v0.1.4 Build-261225.14</span>
       <label class="switch" for="chk-gravity">
         <input type="checkbox" id="chk-gravity">
         <span>引力线</span>
@@ -40,6 +54,21 @@
       <button type="button" class="btn" id="btn-refresh">刷新状态</button>
       <button type="button" class="btn" id="btn-list" aria-expanded="true" aria-controls="hub-panel">列表与搜索</button>
       <button type="button" class="btn narrow-toggle" id="btn-narrow-view" aria-pressed="false">全屏列表</button>
+      <button type="button" class="top-more" id="btn-more" aria-label="更多操作与开关" aria-haspopup="true" aria-expanded="false" aria-controls="more-panel">⋯</button>
+      <div class="more-panel" id="more-panel" hidden>
+        <label class="switch" for="more-gravity">
+          <input type="checkbox" id="more-gravity">
+          <span>引力线</span>
+        </label>
+        <label class="switch" for="more-kuiper">
+          <input type="checkbox" id="more-kuiper">
+          <span id="more-kuiper-label">柯伊伯带</span>
+        </label>
+        <button type="button" class="btn" id="more-refresh">刷新状态</button>
+        <button type="button" class="btn" id="more-list">列表与搜索</button>
+        <button type="button" class="btn" id="more-narrow" aria-pressed="false">全屏列表</button>
+        <p class="more-ver" id="more-ver">v0.1.4 Build-261225.14</p>
+      </div>
     </div>
   </header>
 
@@ -63,13 +92,30 @@
       </div>
       <div class="zoom-ctl" id="zoom-ctl" role="group" aria-label="缩放视图">
         <button type="button" class="zoom-btn" id="btn-zoom-in" aria-label="放大">+</button>
-        <input type="range" class="zoom-range" id="zoom-range" min="50" max="250" step="5" value="100" aria-label="缩放比例（50%–250%）">
+        <div class="zoom-track" id="zoom-track" role="slider" tabindex="0" aria-label="缩放比例（50%–250%）" aria-orientation="vertical" aria-valuemin="50" aria-valuemax="250" aria-valuenow="100" aria-valuetext="100%">
+          <div class="zoom-thumb" id="zoom-thumb" aria-hidden="true"></div>
+        </div>
         <span class="zoom-val" id="zoom-val">100%</span>
         <button type="button" class="zoom-btn" id="btn-zoom-out" aria-label="缩小">−</button>
         <button type="button" class="zoom-btn zoom-reset" id="btn-zoom-reset" aria-label="回到默认视图">重置</button>
       </div>
+      <button type="button" class="bh-dock" id="bh-dock" aria-label="黑洞：双击进入黑洞世界（回收站）；把星球拖到这里可丢入">
+        <svg class="bh-art" viewBox="0 0 96 64" aria-hidden="true" focusable="false">
+          <ellipse class="bh-disk" cx="34" cy="32" rx="30" ry="9"/>
+          <path class="bh-arc" d="M4 32 A30 9 0 0 1 64 32"/>
+          <circle class="bh-core" cx="34" cy="32" r="12"/>
+          <circle class="bh-dust-dot" r="1.8" cx="34" cy="28"/>
+          <circle class="bh-dust-dot" r="1.4" cx="40" cy="32"/>
+          <circle class="bh-dust-dot" r="1.6" cx="28" cy="35"/>
+          <circle class="bh-dust-dot" r="1.2" cx="36" cy="30"/>
+          <circle class="bh-dust-dot" r="1.5" cx="22" cy="32"/>
+          <text class="bh-text" x="63" y="45">黑洞</text>
+        </svg>
+        <span class="bh-tip" id="bh-tip">双击进入黑洞世界 · 把星球拖到这里</span>
+      </button>
       <div class="tip" id="tip" hidden></div>
-      <p class="hint">悬停看名称与状态；滚轮缩放、按住中键拖动平移、中键单击回默认视图；右下角切「运行 / 预览 / 编辑」；按 <kbd>V</kbd> 选取 / <kbd>H</kbd> 手形、<kbd>Home</kbd> 回默认视图；按 <kbd>/</kbd> 搜索，<kbd>1</kbd>–<kbd>6</kbd> 打开前 6 颗主行星，<kbd>Esc</kbd> 关面板。</p>
+      <div class="drag-hint" id="drag-hint" aria-hidden="true" hidden></div>
+      <p class="hint">悬停看名称与状态；滚轮缩放、按住中键拖动平移、中键单击回默认视图；右下角切「运行 / 预览 / 编辑」；按 <kbd>V</kbd> 选取 / <kbd>H</kbd> 手形、<kbd>Home</kbd> 回默认视图；按 <kbd>/</kbd> 搜索，<kbd>1</kbd>–<kbd>6</kbd> 打开前 6 颗主行星，<kbd>Esc</kbd> 关面板。编辑模式下：拖星球改轨 · 拖到最下方＝黑洞。</p>
       <p class="legend" id="gravity-legend" hidden>引力线：太阳引力＝行星绕日（径向线）· 行星引力＝卫星绕行星（轨道环）；行↔行候选线已弃用。</p>
     </section>
 
@@ -132,6 +178,73 @@
   <button type="button" class="dock-new" id="btn-new-planet" hidden>＋ 新建星球</button>
   <p class="dock-hint" id="mode-hint">点击星球直接打开</p>
 </div>
+
+<section class="planet-view" id="planet-view" hidden aria-labelledby="pv-name">
+  <canvas class="pv-sky" id="pv-sky" aria-hidden="true"></canvas>
+  <div class="pv-globe" id="pv-globe">
+    <div class="pv-glow" id="pv-glow" aria-hidden="true"></div>
+    <canvas class="pv-gl" id="pv-gl" aria-hidden="true"></canvas>
+    <svg class="pv-ring" id="pv-ring" viewBox="-210 -210 420 420" aria-hidden="true">
+      <defs>
+        <clipPath id="pv-ring-front-clip"><polygon id="pv-ring-front-poly" points=""/></clipPath>
+        <clipPath id="pv-ring-back-clip"><polygon id="pv-ring-back-poly" points=""/></clipPath>
+        <mask id="pv-ring-back-mask" maskUnits="userSpaceOnUse" x="-210" y="-210" width="420" height="420">
+          <rect x="-210" y="-210" width="420" height="420" fill="#fff"/>
+          <circle cx="0" cy="0" r="105" fill="#000"/>
+        </mask>
+      </defs>
+      <g clip-path="url(#pv-ring-front-clip)"><path id="pv-ring-front" fill="none"/></g>
+      <g clip-path="url(#pv-ring-back-clip)" mask="url(#pv-ring-back-mask)"><path id="pv-ring-back" fill="none"/></g>
+    </svg>
+    <!-- 2026-12-25 批 11：星穹子卫星轨道 L8（#pv-sats 只画轨道线；#pv-markers 放主城点 + 卫星点按钮） -->
+    <svg class="pv-sats" id="pv-sats" viewBox="-290 -290 580 580" aria-hidden="true"></svg>
+    <div class="pv-markers" id="pv-markers"></div>
+    <svg class="pv-svg" id="pv-svg" viewBox="-100 -100 200 200" aria-hidden="true" hidden></svg>
+  </div>
+  <header class="pv-head">
+    <button type="button" class="pv-back" id="pv-back" aria-label="返回太阳系（Esc）">← 太阳系</button>
+    <div class="pv-title">
+      <h2 id="pv-name">星球</h2>
+      <p class="pv-sub" id="pv-sub"></p>
+    </div>
+    <button type="button" class="pv-btn" id="pv-reset">复位视角</button>
+    <button type="button" class="pv-btn" id="pv-spin" aria-pressed="true">自转</button>
+  </header>
+  <p class="pv-nogl" id="pv-nogl" hidden>此浏览器不支持 WebGL，星球视图只显示外观</p>
+  <p class="pv-hint" id="pv-hint"></p>
+  <div class="pv-res" id="pv-res" role="group" aria-label="星球上的资源：主城点与卫星"></div>
+  <div class="tip pv-tip" id="pv-tip" hidden></div>
+  <div class="pv-actions">
+    <button type="button" class="btn btn-primary" id="pv-open">打开中枢</button>
+    <a class="btn btn-primary pv-mobile" id="pv-mobile" target="_blank" rel="noopener" hidden>打开手机端 <span class="ext-arrow" aria-hidden="true">↗</span></a>
+  </div>
+</section>
+
+<section class="bh-world" id="bh-world" aria-labelledby="bh-title" hidden>
+  <div class="bh-backdrop" aria-hidden="true">
+    <svg class="bh-bg-art" viewBox="0 0 96 64" focusable="false">
+      <ellipse class="bh-disk" cx="34" cy="32" rx="30" ry="9"/>
+      <path class="bh-arc" d="M4 32 A30 9 0 0 1 64 32"/>
+      <circle class="bh-core" cx="34" cy="32" r="12"/>
+    </svg>
+  </div>
+  <header class="bh-head">
+    <button type="button" class="pv-back bh-back" id="bh-back" aria-label="返回太阳系（Esc）">← 返回太阳系</button>
+    <div class="bh-heading">
+      <h2 class="bh-title" id="bh-title">黑洞世界</h2>
+      <p class="bh-sub" id="bh-sub">被丢入、删除、流放的星球都在这里。恢复＝回到太阳系；磁盘目录不动。</p>
+    </div>
+  </header>
+  <div class="bh-body">
+    <div class="bh-tabs" role="tablist" aria-label="黑洞世界分区">
+      <button type="button" class="bh-tab" role="tab" id="bh-tab-trash" aria-selected="true" aria-controls="bh-list" tabindex="0">回收站 <span class="bh-count" id="bh-count-trash">0</span></button>
+      <button type="button" class="bh-tab" role="tab" id="bh-tab-exile" aria-selected="false" aria-controls="bh-list" tabindex="-1">流放区 <span class="bh-count" id="bh-count-exile">0</span></button>
+      <button type="button" class="mini-btn bh-empty-btn" id="bh-empty-btn">清空回收站</button>
+    </div>
+    <div class="bh-list" id="bh-list" role="tabpanel" aria-labelledby="bh-tab-trash" tabindex="0"></div>
+    <p class="bh-blank" id="bh-blank" role="status" hidden></p>
+  </div>
+</section>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="太阳系.js"></script>
