@@ -14,9 +14,28 @@
 8. 卫星子模块接口：打开、定位、列目录、打开目录子项（只接受配置里的卫星路径）；
 9. 批 3/4 能力：行星 hidden / locked 标记（/api/edit/flags，锁定拒删）、星系名称（/api/edit/system）、
    配置预设 presets/（GET /api/presets、POST /api/presets/apply，切换前自动备份）、打开耗时度量（open-metrics.json）。
+10. 手机端（2026-12-24）：--lan 开启时监听 0.0.0.0，局域网设备用电脑窗口里的 6 位口令换 HttpOnly Cookie；
+   手机端只读遥控：能读状态、能叫电脑打开中枢，编辑 / 删除 / 预设 / 卫星目录一律 403，配置里的本机路径不下发。
+11. 批 6 / 批 7（2026-12-24）：手机端修复（自定义缩放滑块、顶栏折叠、只看已点亮放大、隐藏配色图例）与星球视图骨架
+   （预览抽屉「进入星球」+ 双击星球进入、WebGL 球体、中键 / 手形左键 / 触屏单指旋转、降级 SVG）——全部在页面侧，启动器无新接口。
+12. 批 8（2026-12-25）：星穹外观细化（星点 + 0.08× 反向视差、行星环前后遮挡、外部光晕、自转、#planet/<id> 刷新恢复）、
+   柯伊伯带平滑显隐、勾选引力线后开关柯伊伯带引力线失效修复、手机端「打开手机端」跳转中枢手机端页面入口
+   ——全部在页面侧，启动器只改版本号，无新接口。
+13. 批 9（2026-12-25）：编辑模式拖拽改轨（同级变序插入）+ 流放太阳系之外：
+   POST /api/edit/reorder {tier, ids}（校验 ids 是该级别主轨道全部星球、锁定星球位置不动、按原 orbit 值升序重新分配）、
+   POST /api/edit/exile {id, on}（设 / 清 exile + exiledAt，锁定拒 409；召回时原轨被占 → 排到同级末尾）；
+   sanitize_planet 的 flags 循环加 exile / exiledAt；planets.json schema 升 0.5（向后兼容 0.4，旧数据无 exile 按 false）。
+   两接口不在 REMOTE_POST_ALLOWED（手机只读照旧拦得住）。
+14. 批 10（2026-12-25）：黑洞 = 回收站。POST /api/edit/drop {id}（移入 blackhole[]，reason=dropped，锁定 409）、
+   /api/edit/delete 改成「移入 blackhole[]，reason=deleted」（不再 pop；磁盘目录仍不动，锁定仍 409）、
+   POST /api/blackhole/restore {key}（放回 planets，清 hidden / exile / exiledAt，id 冲突 409，原轨被占 → 同级末尾）、
+   POST /api/blackhole/purge {key}（彻底销毁单条）、POST /api/blackhole/empty {}（只清回收站，不动流放区）。
+   blackhole[] 条目 {planet, reason, at, fromOrbit}；key = "<at>|<planet.id>"。remote_config 不下发 blackhole。
+   以上接口都不在 REMOTE_POST_ALLOWED（手机只读照旧拦得住）。
 
 启动：python 启动器.py --port 8799
-版本：APP_VERSION（v0.1.3，三段式 0.1.3）+ APP_BUILD（Build-261223.8，年份后两位+月+日.累计构建次数），与页面 太阳系.js 保持一致，
+手机端：python 启动器.py --port 8799 --lan（同 Wi-Fi 手机打开 http://<电脑局域网IP>:8799/，输入窗口里的手机口令）
+版本：APP_VERSION（v0.1.4，三段式 0.1.4）+ APP_BUILD（Build-261225.14，年份后两位+月+日.累计构建次数），与页面 太阳系.js 保持一致，
 通过 GET /api/version 握手，版本不一致时页面顶部给出重启提示。
 """
 
@@ -26,6 +45,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -44,8 +64,8 @@ CONFIG_PATH = BASE / "planets.json"
 RECENT_PATH = BASE / "recent-opens.json"
 METRICS_PATH = BASE / "open-metrics.json"
 PRESETS_DIR = BASE / "presets"
-APP_VERSION = "0.1.3"
-APP_BUILD = "Build-261223.8"
+APP_VERSION = "0.1.4"
+APP_BUILD = "Build-261225.14"
 VERSION_TEXT = f"v{APP_VERSION} {APP_BUILD}"
 STARTED_AT = datetime.now().isoformat(timespec="seconds")
 DEFAULT_PORT = 8799
@@ -70,6 +90,19 @@ _config_lock = threading.Lock()
 
 # 允许跨源调用本服务的来源，由 main() 按实际端口写入
 ALLOWED_ORIGINS: set[str] = set()
+
+# 手机端（--lan）：默认关闭；开启后由 main() 生成 6 位口令，会话令牌只放内存，不落盘
+LAN_ENABLED = False
+_auth_code = ""
+_auth_tokens: dict[str, float] = {}
+_auth_fails = 0
+_auth_lock_until = 0.0
+_auth_lock = threading.Lock()
+AUTH_COOKIE = "solar_remote"
+AUTH_MAX_FAILS = 5
+AUTH_LOCK_SECONDS = 60
+AUTH_TOKEN_TTL_SECONDS = 12 * 3600
+REMOTE_POST_ALLOWED = {"/api/open", "/api/satellite"}
 
 STATIC_FILES = {
     "/": ("太阳系.html", "text/html; charset=utf-8"),
@@ -97,6 +130,80 @@ _recent_lock = threading.Lock()
 def log(msg: str) -> None:
     stamp = datetime.now().strftime("%H:%M:%S")
     print(f"[{stamp}] {msg}", flush=True)
+
+
+def lan_ips() -> list[str]:
+    """列出本机可能的局域网 IPv4 地址，只用于在启动器窗口打印手机地址。"""
+    ips: list[str] = []
+
+    def usable(ip: str) -> bool:
+        # 跳过回环、APIPA（169.254.*）与基准测试段（198.18./198.19.，常见于代理 TUN 网卡）
+        return bool(ip) and not ip.startswith(("127.", "169.254.", "198.18.", "198.19."))
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("10.255.255.255", 1))
+        ip = probe.getsockname()[0]
+        if usable(ip) and ip not in ips:
+            ips.append(ip)
+    except OSError:
+        pass
+    finally:
+        probe.close()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if usable(ip) and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    return ips
+
+
+def issue_token() -> str:
+    token = secrets.token_urlsafe(24)
+    now = time.time()
+    with _auth_lock:
+        for key in [k for k, exp in _auth_tokens.items() if exp < now]:
+            _auth_tokens.pop(key, None)
+        _auth_tokens[token] = now + AUTH_TOKEN_TTL_SECONDS
+    return token
+
+
+def token_valid(token: str) -> bool:
+    if not token:
+        return False
+    now = time.time()
+    with _auth_lock:
+        exp = _auth_tokens.get(token)
+        if exp is None:
+            return False
+        if exp < now:
+            _auth_tokens.pop(token, None)
+            return False
+        return True
+
+
+def remote_config(cfg: dict) -> dict:
+    """手机端拿到的配置：去掉本机绝对路径与启动命令，只留展示与遥控必需的字段。"""
+    out = json.loads(json.dumps(cfg, ensure_ascii=False))
+    for key in ("root", "machine", "excluded", "blackhole"):
+        out.pop(key, None)
+    sun = out.get("sun")
+    if isinstance(sun, dict):
+        sun.pop("entry", None)
+    for planet in out.get("planets") or []:
+        if not isinstance(planet, dict):
+            continue
+        planet.pop("path", None)
+        entry = planet.get("entry")
+        if isinstance(entry, dict):
+            for key in ("cmd", "html", "path", "run", "args"):
+                entry.pop(key, None)
+        for sat in planet.get("satellites") or []:
+            if isinstance(sat, dict):
+                sat.pop("path", None)
+    return out
 
 
 def load_config() -> dict:
@@ -518,6 +625,33 @@ def find_planet(cfg: dict, pid: str) -> tuple[int, dict | None]:
     return -1, None
 
 
+def blackhole_list(cfg: dict) -> list:
+    """批 10：回收站（blackhole[]）条目列表；旧数据没有这个字段按 [] 处理。"""
+    bh = cfg.get("blackhole")
+    return bh if isinstance(bh, list) else []
+
+
+def blackhole_key(entry: dict) -> str:
+    """批 10：黑洞条目的前端句柄 = "<at>|<planet.id>"（at 精确到秒，同一颗星两次丢入不会同秒）。"""
+    planet = entry.get("planet") if isinstance(entry.get("planet"), dict) else {}
+    return f"{entry.get('at') or ''}|{planet.get('id') or ''}"
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def is_kuiper_planet(p: dict) -> bool:
+    """与前端 isKuiper() 同口径：未点亮 / 没有入口 / 入口类型 none 的星球在柯伊伯带，不占主轨（批 9）。"""
+    entry = p.get("entry")
+    return (
+        p.get("tier") == "draft"
+        or not isinstance(entry, dict)
+        or not entry.get("type")
+        or entry.get("type") == "none"
+    )
+
+
 def find_satellite(cfg: dict, planet_id: str, sat_id: str) -> tuple[dict | None, dict | None, str]:
     _, planet = find_planet(cfg, planet_id)
     if planet is None:
@@ -788,12 +922,19 @@ def sanitize_planet(raw: dict, existing: dict | None, cfg: dict) -> tuple[dict |
     if isinstance(raw.get("aliases"), list):
         planet["aliases"] = [a.strip()[:30] for a in raw["aliases"] if isinstance(a, str) and a.strip()][:10]
     # 批 3：隐藏 / 锁定（只在显式传入时改，编辑表单不传就保留原值）
-    for flag in ("hidden", "locked"):
+    # 批 9：流放（exile + exiledAt）
+    for flag in ("hidden", "locked", "exile"):
         if flag in raw:
             if raw.get(flag):
                 planet[flag] = True
             else:
                 planet.pop(flag, None)
+    if "exiledAt" in raw:
+        at = _s(raw.get("exiledAt"))
+        if at and planet.get("exile"):
+            planet["exiledAt"] = at[:40]
+        else:
+            planet.pop("exiledAt", None)
     return planet, ""
 
 
@@ -877,9 +1018,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:  # 静默默认访问日志，避免刷屏
         return
 
+    def _client_is_loopback(self) -> bool:
+        addr = self.client_address[0] if self.client_address else ""
+        return addr.startswith("127.") or addr in ("::1", "::ffff:127.0.0.1")
+
     def _local_only(self) -> bool:
-        host = self.headers.get("Host", "")
-        return host.startswith("127.0.0.1:") or host.startswith("localhost:")
+        # 本机 = Host 是回环地址且连接来源也是回环（--lan 下挡住局域网伪造 Host: 127.0.0.1 的请求）
+        host = (self.headers.get("Host") or "").lower()
+        if not (host.startswith("127.0.0.1:") or host.startswith("localhost:")):
+            return False
+        return self._client_is_loopback()
 
     def _origin_ok(self) -> bool:
         # 没有 Origin 头视为本机脚本/直接访问；有 Origin 则必须在白名单里
@@ -888,18 +1036,49 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return origin in ALLOWED_ORIGINS
 
-    def _guard_local(self) -> bool:
-        if self._local_only() and self._origin_ok():
-            return True
-        self._send_json({"ok": False, "message": "只接受本机太阳系页面访问"}, 403)
+    def _cookie_token_ok(self) -> bool:
+        cookie = self.headers.get("Cookie") or ""
+        for part in cookie.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == AUTH_COOKIE and token_valid(value):
+                return True
         return False
 
-    def _send_json(self, payload: dict, code: int = 200) -> None:
+    def _resolve_role(self) -> str:
+        """local = 本机；remote = 手机端口令已通过；guest = 局域网里还没认证。"""
+        if self._local_only():
+            return "local"
+        if LAN_ENABLED and self._cookie_token_ok():
+            return "remote"
+        return "guest"
+
+    def _same_host_origin(self) -> bool:
+        # 手机端 POST 必须带与 Host 完全一致的 Origin，挡住跨站表单与第三方脚本
+        origin = self.headers.get("Origin") or ""
+        host = self.headers.get("Host") or ""
+        return bool(origin) and bool(host) and origin == "http://" + host
+
+    def _deny_guest(self) -> None:
+        self._send_json({
+            "ok": False,
+            "authRequired": True,
+            "message": "手机端需要口令：看电脑上「启动-太阳系.cmd」窗口里打印的 6 位手机口令",
+        }, 401)
+
+    def _deny_remote(self) -> None:
+        self._send_json({"ok": False, "message": "手机端只读：这项操作请到电脑上做"}, 403)
+
+    def _send_json(self, payload: dict, code: int = 200, headers: dict | None = None) -> None:
+        if getattr(self, "remote", False) and isinstance(payload, dict):
+            payload = dict(payload)
+            payload.setdefault("via", "remote")
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -926,13 +1105,14 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _state_payload(self, cfg: dict) -> dict:
+    def _state_payload(self, cfg: dict, remote: bool = False) -> dict:
         return {
             "runtime": all_runtime(cfg),
             "jobs": job_snapshot(),
             "recent": load_recent(),
             "metrics": load_metrics(),
             "preset": str(cfg.get("preset") or ""),
+            "remote": bool(remote),
             "now": datetime.now().isoformat(timespec="seconds"),
         }
 
@@ -949,16 +1129,26 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def _route_get(self) -> None:
-        if not self._guard_local():
-            return
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
+        role = self._resolve_role()
+        self.remote = role == "remote"
+        if role == "local" and not self._origin_ok():
+            self._send_json({"ok": False, "message": "只接受本机太阳系页面访问"}, 403)
+            return
+        if role == "guest" and not LAN_ENABLED:
+            self._send_json({"ok": False, "message": "只接受本机太阳系页面访问"}, 403)
+            return
         if path == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
             return
         if path in STATIC_FILES:
+            # --lan 下静态页面也发给未认证设备：页面自己弹口令闸门
             self._send_static(*STATIC_FILES[path])
+            return
+        if role == "guest" and path != "/api/version":
+            self._deny_guest()
             return
         if path == "/api/version":
             self._send_json({
@@ -972,14 +1162,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/state":
             cfg = load_config()
-            payload = self._state_payload(cfg)
-            payload["config"] = cfg
+            payload = self._state_payload(cfg, self.remote)
+            payload["config"] = remote_config(cfg) if self.remote else cfg
             self._send_json(payload)
             return
         if path == "/api/status":
-            self._send_json(self._state_payload(load_config()))
+            self._send_json(self._state_payload(load_config(), self.remote))
             return
         if path == "/api/presets":
+            if self.remote:
+                self._deny_remote()
+                return
             cfg = load_config()
             self._send_json({"ok": True, "presets": list_presets(), "current": str(cfg.get("preset") or "")})
             return
@@ -998,10 +1191,28 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def _route_post(self) -> None:
-        if not self._guard_local():
-            return
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
+        role = self._resolve_role()
+        self.remote = role == "remote"
+        if role == "guest":
+            if LAN_ENABLED and path == "/api/auth":
+                if not self._same_host_origin():
+                    self._send_json({"ok": False, "message": "手机端请求来源不对，已拒绝"}, 403)
+                    return
+                self._handle_auth(self._read_json())
+                return
+            if LAN_ENABLED:
+                self._deny_guest()
+            else:
+                self._send_json({"ok": False, "message": "只接受本机太阳系页面访问"}, 403)
+            return
+        if role == "local" and not self._origin_ok():
+            self._send_json({"ok": False, "message": "只接受本机太阳系页面访问"}, 403)
+            return
+        if role == "remote" and not self._same_host_origin():
+            self._send_json({"ok": False, "message": "手机端请求来源不对，已拒绝"}, 403)
+            return
         if path in (
             "/api/open",
             "/api/satellite",
@@ -1012,6 +1223,12 @@ class Handler(BaseHTTPRequestHandler):
             "/api/edit/delete",
             "/api/edit/flags",
             "/api/edit/system",
+            "/api/edit/reorder",
+            "/api/edit/exile",
+            "/api/edit/drop",
+            "/api/blackhole/restore",
+            "/api/blackhole/purge",
+            "/api/blackhole/empty",
             "/api/presets/apply",
         ):
             # 只接受 JSON 请求体，挡住跨站表单式请求
@@ -1019,6 +1236,12 @@ class Handler(BaseHTTPRequestHandler):
             if ctype != "application/json":
                 self._send_json({"ok": False, "message": "只接受 application/json 请求"}, 415)
                 return
+        if path == "/api/auth":
+            self._send_json({"ok": False, "message": "本机访问不需要口令"}, 400)
+            return
+        if role == "remote" and path not in REMOTE_POST_ALLOWED:
+            self._deny_remote()
+            return
         payload = self._read_json()
         cfg = load_config()
 
@@ -1117,11 +1340,75 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_edit_system(payload)
             return
 
+        if path == "/api/edit/reorder":
+            self._handle_edit_reorder(payload)
+            return
+
+        if path == "/api/edit/exile":
+            self._handle_edit_exile(payload)
+            return
+
+        if path == "/api/edit/drop":
+            self._handle_edit_drop(payload)
+            return
+
+        if path == "/api/blackhole/restore":
+            self._handle_blackhole_restore(payload)
+            return
+
+        if path == "/api/blackhole/purge":
+            self._handle_blackhole_purge(payload)
+            return
+
+        if path == "/api/blackhole/empty":
+            self._handle_blackhole_empty(payload)
+            return
+
         if path == "/api/presets/apply":
             self._handle_apply_preset(payload)
             return
 
         self._send_json({"ok": False, "message": f"接口不存在：{path}（启动器版本 {VERSION_TEXT}，可关闭窗口后重新运行「启动-太阳系.cmd」）"}, 404)
+
+    def _handle_auth(self, payload: dict) -> None:
+        """手机端口令换 Cookie：连续错 5 次锁 60 秒；口令只在启动器窗口里显示。"""
+        global _auth_fails, _auth_lock_until
+        code = str(payload.get("code") or "").strip()
+        now = time.time()
+        locked = 0
+        ok = False
+        with _auth_lock:
+            if now < _auth_lock_until:
+                locked = int(_auth_lock_until - now) + 1
+            else:
+                ok = bool(code) and secrets.compare_digest(code, _auth_code)
+                if ok:
+                    _auth_fails = 0
+                else:
+                    _auth_fails += 1
+                    if _auth_fails >= AUTH_MAX_FAILS:
+                        _auth_fails = 0
+                        _auth_lock_until = now + AUTH_LOCK_SECONDS
+                        log("手机口令连续输错 5 次：锁定 60 秒")
+        if locked:
+            self._send_json({
+                "ok": False,
+                "authRequired": True,
+                "message": f"口令输错次数过多，请 {locked} 秒后再试",
+            }, 429)
+            return
+        if not ok:
+            log("手机口令输入错误")
+            self._send_json({
+                "ok": False,
+                "authRequired": True,
+                "message": "口令不对：看电脑上「启动-太阳系.cmd」窗口里的 6 位手机口令",
+            }, 401)
+            return
+        token = issue_token()
+        log("手机端口令验证通过")
+        cookie = f"{AUTH_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={AUTH_TOKEN_TTL_SECONDS}"
+        self._send_json({"ok": True, "message": "口令正确"}, 200, {"Set-Cookie": cookie})
 
     def _handle_edit_planet(self, payload: dict) -> None:
         raw = payload.get("planet")
@@ -1174,7 +1461,25 @@ class Handler(BaseHTTPRequestHandler):
         log(f"open sun({action}): {result.get('message')}")
         self._send_json(result, 200 if result.get("ok") else 409)
 
+    def _to_blackhole(self, cfg: dict, idx: int, planet: dict, reason: str) -> dict:
+        """批 10：把 planets[idx] 移进 blackhole[]（回收站），返回新条目。调用方持锁、负责写盘。"""
+        planets = cfg.get("planets") or []
+        planets.pop(idx)
+        bh = blackhole_list(cfg)
+        orbit = planet.get("orbit")
+        entry = {
+            "planet": planet,
+            "reason": reason,                       # "dropped" 丢入黑洞 / "deleted" 删除
+            "at": now_iso(),
+            "fromOrbit": round(float(orbit), 2) if isinstance(orbit, (int, float)) else None,
+        }
+        bh.append(entry)
+        cfg["blackhole"] = bh
+        cfg["schema"] = "solar-system/planets@0.5"
+        return entry
+
     def _handle_delete_planet(self, payload: dict) -> None:
+        """批 10：删除改成软删 —— 从 planets 移入黑洞世界（回收站），reason=deleted；磁盘目录不动。"""
         pid = str(payload.get("id") or "").strip()
         with _config_lock:
             cfg = load_config()
@@ -1188,20 +1493,162 @@ class Handler(BaseHTTPRequestHandler):
                     409,
                 )
                 return
-            cfg.get("planets", []).pop(idx)
-            grads = cfg.get("gravities") or []
-            cfg["gravities"] = [
-                g for g in grads if not (isinstance(g, dict) and (g.get("a") == pid or g.get("b") == pid))
-            ]
+            entry = self._to_blackhole(cfg, idx, existing, "deleted")
             ok, err = save_config(cfg)
             if not ok:
                 self._send_json({"ok": False, "message": err}, 500)
                 return
         label = existing.get("name") or pid
-        log(f"edit planet {pid}: 删除「{label}」（只删配置，不动目录）")
+        log(f"edit planet {pid}: 删除「{label}」→ 移入黑洞世界（回收站，可恢复）")
         self._send_json({
             "ok": True,
-            "message": f"已删除「{label}」（只删配置，磁盘目录没动）",
+            "message": f"已把「{label}」移入黑洞世界（回收站，可恢复）",
+            "key": blackhole_key(entry),
+            "config": cfg,
+        })
+
+    def _handle_edit_drop(self, payload: dict) -> None:
+        """批 10：把星球丢入黑洞（拖到左下角黑洞松手确认后调）→ 移入 blackhole[]，reason=dropped。"""
+        pid = str(payload.get("id") or "").strip()
+        with _config_lock:
+            cfg = load_config()
+            idx, existing = find_planet(cfg, pid)
+            if existing is None:
+                self._send_json({"ok": False, "message": "行星不在配置里"}, 404)
+                return
+            if existing.get("locked"):
+                self._send_json(
+                    {"ok": False, "message": f"{existing.get('name') or pid} 已锁定：先在中枢设置里解锁再丢入黑洞"},
+                    409,
+                )
+                return
+            entry = self._to_blackhole(cfg, idx, existing, "dropped")
+            ok, err = save_config(cfg)
+            if not ok:
+                self._send_json({"ok": False, "message": err}, 500)
+                return
+        label = existing.get("name") or pid
+        log(f"edit planet {pid}: 丢入黑洞「{label}」→ 回收站")
+        self._send_json({
+            "ok": True,
+            "message": f"已把「{label}」丢入黑洞（在黑洞世界可恢复）",
+            "key": blackhole_key(entry),
+            "config": cfg,
+        })
+
+    def _handle_blackhole_restore(self, payload: dict) -> None:
+        """批 10：从黑洞世界恢复 / 召回一条记录 → 放回 planets（清 hidden / exile / exiledAt）。"""
+        key = str(payload.get("key") or "").strip()
+        with _config_lock:
+            cfg = load_config()
+            bh = blackhole_list(cfg)
+            pos = -1
+            for i, e in enumerate(bh):
+                if isinstance(e, dict) and blackhole_key(e) == key:
+                    pos = i
+                    break
+            if pos < 0:
+                self._send_json({"ok": False, "message": "黑洞世界里没有这条记录（可能已被彻底销毁）"}, 404)
+                return
+            planet = bh[pos].get("planet")
+            if not isinstance(planet, dict) or not ID_RE.match(_s(planet.get("id"))):
+                self._send_json({"ok": False, "message": "这条记录坏了：缺少星球数据"}, 400)
+                return
+            pid = str(planet.get("id"))
+            _, clash = find_planet(cfg, pid)
+            if clash is not None:
+                self._send_json({
+                    "ok": False,
+                    "message": f"太阳系里已有 id 为「{pid}」的星球（{clash.get('name') or pid}）：先改它的 id 或彻底销毁这条",
+                }, 409)
+                return
+            planet.pop("hidden", None)
+            planet.pop("exile", None)
+            planet.pop("exiledAt", None)
+            note = ""
+            tier = planet.get("tier")
+            if not is_kuiper_planet(planet):
+                cur = round(float(planet.get("orbit") or 0), 2)
+                others = sorted(
+                    round(float(q.get("orbit") or 0), 2)
+                    for q in cfg.get("planets") or []
+                    if isinstance(q, dict)
+                    and q.get("id") != pid
+                    and q.get("tier") == tier
+                    and not is_kuiper_planet(q)
+                    and not q.get("hidden")
+                    and not q.get("exile")
+                )
+                if any(abs(o - cur) < 1e-9 for o in others):
+                    planet["orbit"] = round((max(others) if others else cur) + 0.25, 2)
+                    note = f"原轨被占，排到同级末尾（{tier}）"
+            bh.pop(pos)
+            cfg["blackhole"] = bh
+            cfg.setdefault("planets", []).append(planet)
+            cfg["schema"] = "solar-system/planets@0.5"
+            ok, err = save_config(cfg)
+            if not ok:
+                self._send_json({"ok": False, "message": err}, 500)
+                return
+        label = planet.get("name") or pid
+        log(f"blackhole restore {pid}: 恢复「{label}」到太阳系{('（' + note + '）') if note else ''}")
+        self._send_json({
+            "ok": True,
+            "message": f"已恢复「{label}」到太阳系" + (f"（{note}）" if note else ""),
+            "planetId": pid,
+            "config": cfg,
+        })
+
+    def _handle_blackhole_purge(self, payload: dict) -> None:
+        """批 10：彻底销毁黑洞世界里的一条记录（不可恢复；磁盘目录不动）。"""
+        key = str(payload.get("key") or "").strip()
+        with _config_lock:
+            cfg = load_config()
+            bh = blackhole_list(cfg)
+            pos = -1
+            for i, e in enumerate(bh):
+                if isinstance(e, dict) and blackhole_key(e) == key:
+                    pos = i
+                    break
+            if pos < 0:
+                self._send_json({"ok": False, "message": "黑洞世界里没有这条记录"}, 404)
+                return
+            entry = bh.pop(pos)
+            planet = entry.get("planet") if isinstance(entry.get("planet"), dict) else {}
+            label = planet.get("name") or planet.get("id") or "（无名）"
+            cfg["blackhole"] = bh
+            cfg["schema"] = "solar-system/planets@0.5"
+            ok, err = save_config(cfg)
+            if not ok:
+                self._send_json({"ok": False, "message": err}, 500)
+                return
+        log(f"blackhole purge: 彻底销毁「{label}」的记录（磁盘目录没动）")
+        self._send_json({
+            "ok": True,
+            "message": f"已彻底销毁「{label}」的记录（磁盘目录没动）",
+            "config": cfg,
+        })
+
+    def _handle_blackhole_empty(self, payload: dict) -> None:
+        """批 10：清空回收站（只清 reason=dropped / deleted，不动流放区）。"""
+        with _config_lock:
+            cfg = load_config()
+            bh = blackhole_list(cfg)
+            removed = [e for e in bh if isinstance(e, dict) and e.get("reason") in ("dropped", "deleted")]
+            if not removed:
+                self._send_json({"ok": False, "message": "回收站里没有可清空的星球"}, 400)
+                return
+            cfg["blackhole"] = [e for e in bh if not (isinstance(e, dict) and e.get("reason") in ("dropped", "deleted"))]
+            cfg["schema"] = "solar-system/planets@0.5"
+            ok, err = save_config(cfg)
+            if not ok:
+                self._send_json({"ok": False, "message": err}, 500)
+                return
+            n = len(removed)
+        log(f"blackhole empty: 清空回收站 {n} 条（流放区未动）")
+        self._send_json({
+            "ok": True,
+            "message": f"已清空回收站（{n} 颗）· 流放区未动",
             "config": cfg,
         })
 
@@ -1264,6 +1711,122 @@ class Handler(BaseHTTPRequestHandler):
         log(f"edit system: 星系名称「{title}」")
         self._send_json({"ok": True, "message": f"星系名称已改为「{title}」", "config": cfg})
 
+    def _handle_edit_reorder(self, payload: dict) -> None:
+        """批 9：拖拽改轨 —— 同级变序插入。
+        {tier, ids}：ids 是该级别主轨道（非柯伊伯带、未隐藏、未流放）全部星球的新顺序；
+        把该级别原有的 orbit 值按升序重新一一分配（半径集合不变，只是换了主人）；锁定星球位置必须不动（409）。"""
+        tier = str(payload.get("tier") or "").strip()
+        ids = payload.get("ids")
+        if tier not in TIER_KEYS:
+            self._send_json({"ok": False, "message": f"不支持的级别：{tier or '（空）'}"}, 400)
+            return
+        if not isinstance(ids, list) or not ids or not all(isinstance(x, str) and ID_RE.match(x) for x in ids):
+            self._send_json({"ok": False, "message": "ids 必须是非空的星球 id 列表"}, 400)
+            return
+        if len(set(ids)) != len(ids):
+            self._send_json({"ok": False, "message": "ids 里有重复的星球 id"}, 400)
+            return
+        with _config_lock:
+            cfg = load_config()
+            planets = cfg.get("planets") or []
+            members = [
+                p for p in planets
+                if isinstance(p, dict)
+                and p.get("tier") == tier
+                and not is_kuiper_planet(p)
+                and not p.get("hidden")
+                and not p.get("exile")
+            ]
+            member_ids = [str(p.get("id")) for p in members]
+            if len(ids) != len(member_ids) or sorted(ids) != sorted(member_ids):
+                self._send_json(
+                    {"ok": False, "message": f"ids 必须是「{tier}」级别主轨道上的全部星球（{len(member_ids)} 颗）：不能多、不能少、不能换别的级别"},
+                    400,
+                )
+                return
+            before = sorted(members, key=lambda p: float(p.get("orbit") or 0))
+            for i, p in enumerate(before):
+                if p.get("locked") and ids[i] != p.get("id"):
+                    self._send_json(
+                        {"ok": False, "message": f"{p.get('name') or p.get('id')} 已锁定：先在中枢设置里解锁再调整轨道"},
+                        409,
+                    )
+                    return
+            values = sorted(round(float(p.get("orbit") or 0), 2) for p in members)
+            by_id = {str(p.get("id")): p for p in members}
+            for pid, val in zip(ids, values):
+                by_id[pid]["orbit"] = val
+            cfg["schema"] = "solar-system/planets@0.5"
+            ok, err = save_config(cfg)
+            if not ok:
+                self._send_json({"ok": False, "message": err}, 500)
+                return
+        log(f"edit reorder {tier}: {' → '.join(ids)}（原轨值不变、换主人）")
+        self._send_json({"ok": True, "message": f"已调整「{tier}」级别的轨道顺序", "tier": tier, "ids": ids, "config": cfg})
+
+    def _handle_edit_exile(self, payload: dict) -> None:
+        """批 9：流放太阳系之外 / 召回。
+        {id, on:true} → exile:true + exiledAt；{id, on:false} → 清 exile / exiledAt（原轨被占 → 排到同级末尾）。"""
+        pid = str(payload.get("id") or "").strip()
+        on = payload.get("on", True)
+        if not isinstance(on, bool):
+            self._send_json({"ok": False, "message": "on 必须是 true / false"}, 400)
+            return
+        note = ""
+        with _config_lock:
+            cfg = load_config()
+            idx, existing = find_planet(cfg, pid)
+            if existing is None:
+                self._send_json({"ok": False, "message": "行星不在配置里"}, 404)
+                return
+            if existing.get("locked"):
+                self._send_json(
+                    {"ok": False, "message": f"{existing.get('name') or pid} 已锁定：先在中枢设置里解锁再流放 / 召回"},
+                    409,
+                )
+                return
+            if on:
+                existing["exile"] = True
+                existing["exiledAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            else:
+                existing.pop("exile", None)
+                existing.pop("exiledAt", None)
+                tier = existing.get("tier")
+                cur = round(float(existing.get("orbit") or 0), 2)
+                others = sorted(
+                    round(float(q.get("orbit") or 0), 2)
+                    for q in cfg.get("planets") or []
+                    if isinstance(q, dict)
+                    and q.get("id") != pid
+                    and q.get("tier") == tier
+                    and not is_kuiper_planet(q)
+                    and not q.get("hidden")
+                    and not q.get("exile")
+                )
+                if any(abs(o - cur) < 1e-9 for o in others):
+                    existing["orbit"] = round((max(others) if others else cur) + 0.25, 2)
+                    note = f"原轨被占，排到同级末尾（{tier}）"
+            cfg["schema"] = "solar-system/planets@0.5"
+            ok, err = save_config(cfg)
+            if not ok:
+                self._send_json({"ok": False, "message": err}, 500)
+                return
+        label = existing.get("name") or pid
+        if on:
+            log(f"edit planet {pid}: 流放到太阳系之外「{label}」")
+            self._send_json({
+                "ok": True,
+                "message": f"已流放「{label}」到太阳系之外（可在黑洞世界 › 流放区召回）",
+                "config": cfg,
+            })
+            return
+        log(f"edit planet {pid}: 召回「{label}」{('（' + note + '）') if note else ''}")
+        self._send_json({
+            "ok": True,
+            "message": f"已召回「{label}」" + (f"（{note}）" if note else ""),
+            "config": cfg,
+        })
+
     def _handle_apply_preset(self, payload: dict) -> None:
         """配置预设（F8b）：把 presets/<name>.json 整套写回 planets.json，写前自动备份。"""
         name = str(payload.get("name") or "").strip()
@@ -1312,6 +1875,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="太阳系本地启动器")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--lan", action="store_true", help="允许同 Wi-Fi 手机用 6 位口令只读访问并遥控打开（默认关闭）")
     args = parser.parse_args()
 
     ALLOWED_ORIGINS.update(
@@ -1333,13 +1897,29 @@ def main() -> int:
         log(f"找不到配置文件：{CONFIG_PATH}")
         return 1
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    global LAN_ENABLED, _auth_code
+    bind_host = "127.0.0.1"
+    if args.lan:
+        LAN_ENABLED = True
+        _auth_code = f"{secrets.randbelow(1000000):06d}"
+        bind_host = "0.0.0.0"
+    httpd = ThreadingHTTPServer((bind_host, args.port), Handler)
     httpd.daemon_threads = True
 
     log("太阳系本地启动器已启动")
     log(f"页面地址：{url}")
     log(f"配置文件：{CONFIG_PATH}")
-    log("只监听本机 127.0.0.1；关闭此窗口即停止。")
+    if args.lan:
+        ips = lan_ips()
+        if ips:
+            for ip in ips:
+                log(f"手机地址（同一 Wi-Fi 的浏览器打开）：http://{ip}:{args.port}/")
+        else:
+            log("没找到局域网 IP：确认电脑已连 Wi-Fi / 网线")
+        log(f"手机口令：{_auth_code}（只显示在本窗口；手机端只读遥控，编辑只能在电脑上做）")
+        log("已开启 --lan：监听 0.0.0.0，关闭此窗口即停止。")
+    else:
+        log("只监听本机 127.0.0.1；关闭此窗口即停止。")
 
     if not args.no_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url, new=2)).start()
