@@ -1,14 +1,15 @@
 @echo off
 rem SPDX-License-Identifier: MIT
-title Ì«ÑôÏµ - ÖÐÊà×ÜÈë¿Ú
+chcp 65001 >nul 2>nul
+title å¤ªé˜³ç³» - ä¸­æž¢æ€»å…¥å£
 cd /d "%~dp0"
 
 where python >nul 2>nul
 if errorlevel 1 (
-  echo Î´ÕÒµ½ Python 3£¬ÇëÏÈ°²×° Python 3 ²¢¹´Ñ¡ Add python.exe to PATH¡£
+  echo æœªæ‰¾åˆ° Python 3ï¼Œè¯·å…ˆå®‰è£… Python 3 å¹¶å‹¾é€‰ Add python.exe to PATHã€‚
   pause
   exit /b 1
 )
 
-python "Æô¶¯Æ÷.py"
+python "å¯åŠ¨å™¨.py" %*
 pause
