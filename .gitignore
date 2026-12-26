@@ -29,3 +29,6 @@ research-reports/
 # ---- 本机私有数据（批 3/4 新增） ----
 presets/
 open-metrics.json
+
+# ---- 自定义贴图（运行时上传，仅本机） ----
+tex/
