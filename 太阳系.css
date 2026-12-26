@@ -165,6 +165,9 @@ body.has-ver-banner .app {
 .btn:hover { background: #17223e; border-color: rgba(148, 163, 184, .5); }
 .btn:active { background: #1d2b4d; }
 .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* 2026-12-25 批 8：<a class="btn"> 跳转按钮（导航用 <a>，不是按钮） */
+a.btn { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; text-align: center; }
+.ext-arrow { font-size: .92em; line-height: 1; opacity: .85; }
 
 /* ---------- 主区域 ---------- */
 
@@ -349,6 +352,7 @@ body.has-ver-banner .app {
   position: absolute;
   left: 16px;
   bottom: 14px;
+  transition: opacity .18s ease-out;
   max-width: min(52vw, 620px);
   margin: 0;
   padding: 6px 10px;
@@ -618,7 +622,9 @@ body.has-ver-banner .app {
   .hub-table td { padding: 10px 6px; }
   .open-btn { min-height: 40px; padding: 8px 12px; font-size: 13px; }
   .recent-chip { min-height: 36px; }
-  .check { min-height: 32px; }
+  /* 2026-12-24 批 6（R13）：只看已点亮 整行 44px 高、checkbox 20×20 */
+  .check { min-height: 44px; font-size: 14px; }
+  .check input { width: 20px; height: 20px; }
 }
 
 @media (max-width: 620px) {
@@ -626,6 +632,8 @@ body.has-ver-banner .app {
   .actions { width: 100%; justify-content: flex-start; gap: 6px; }
   .btn, .switch { padding: 5px 9px; font-size: 12.5px; }
   .legend { left: 12px; right: 12px; text-align: left; }
+  /* 2026-12-24 批 6（R14）：手机端隐藏行星配色图例（颜色在星球上已可辨） */
+  .palette-legend { display: none; }
 }
 
 /* ---------- 降低动态效果 ---------- */
@@ -634,6 +642,7 @@ body.has-ver-banner .app {
   .planet .spin { animation: none; }
   .status.busy::before { animation: none; }
   .planet .core, .planet .ring, .planet .label, .planet .halo, .orbit, .sat, .toast, .btn, .open-btn, #search, .switch, .skip-link, .dock-btn, .dock-new, .sat-item, .sat-content-item, .mini-btn, .icon-btn, .input, .name-btn, .sun-layer .sun-core { transition: none; }
+  .kuiper-layer.kuiper-in > *, .kuiper-layer.kuiper-out, .planet.in-kuiper.kuiper-in, .planet.in-kuiper.kuiper-out { animation: none; }
 }
 /* ---------- 2026-12-22 增量：太阳热区 / 柯伊伯带 / 外观 / 模式条 / 抽屉 / 表单 ---------- */
 
@@ -646,6 +655,18 @@ body.has-ver-banner .app {
 .kuiper-edge { fill: none; stroke: rgba(148, 163, 184, .18); stroke-width: 1; stroke-dasharray: 2 7; pointer-events: none; }
 .kuiper-dot { fill: #cbd5e1; pointer-events: none; }
 .kuiper-label { fill: rgba(148, 163, 184, .6); font-size: 11px; letter-spacing: .32em; text-anchor: middle; pointer-events: none; }
+
+/* 2026-12-25 批 8：柯伊伯带平滑显隐 —— 开启时带体轻放 + 星点沿圆周渐次淡入（延迟由 JS 写 animation-delay），关闭先淡出再重建 */
+@keyframes kuiper-fade-in { from { opacity: 0; } }
+@keyframes kuiper-band-in { from { opacity: 0; transform: scale(.985); } }
+@keyframes kuiper-fade-out { to { opacity: 0; } }
+.kuiper-layer.kuiper-in > .kuiper-band { transform-box: fill-box; transform-origin: center; animation: kuiper-band-in .55s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.kuiper-layer.kuiper-in > .kuiper-edge { animation: kuiper-fade-in .5s ease-out .06s backwards; }
+.kuiper-layer.kuiper-in > .kuiper-dot { animation: kuiper-fade-in .5s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.kuiper-layer.kuiper-in > .kuiper-label { animation: kuiper-fade-in .45s ease-out .16s backwards; }
+.kuiper-layer.kuiper-out { animation: kuiper-fade-out .26s ease-in both; }
+.planet.in-kuiper.kuiper-in { animation: kuiper-fade-in .42s ease-out backwards; }
+.planet.in-kuiper.kuiper-out { animation: kuiper-fade-out .26s ease-in both; }
 
 .planet-glow { pointer-events: none; }
 .body-art { pointer-events: none; }
@@ -1027,14 +1048,43 @@ textarea.input { resize: vertical; min-height: 54px; }
 .zoom-btn:hover { border-color: rgba(148, 163, 184, .5); }
 .zoom-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .zoom-reset { width: auto; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px; }
-.zoom-range {
-  writing-mode: vertical-lr;
-  direction: rtl;
-  width: 14px;
+/* 2026-12-24 批 6：自定义 pointer 缩放滑块（替掉原生垂直 range，Android 上不卡格） */
+.zoom-track {
+  position: relative;
+  width: 26px;
   height: 110px;
-  accent-color: #a78bfa;
-  background: transparent;
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+  --zt: .5;
 }
+.zoom-track::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 9px;
+  bottom: 9px;
+  width: 4px;
+  margin-left: -2px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, .25);
+}
+.zoom-thumb {
+  position: absolute;
+  left: 50%;
+  top: calc(9px + (100% - 18px) * var(--zt));
+  width: 18px;
+  height: 18px;
+  margin-top: -9px;
+  margin-left: -9px;
+  border-radius: 50%;
+  background: #a78bfa;
+  box-shadow: 0 0 0 3px rgba(167, 139, 250, .22);
+  pointer-events: none;
+}
+.zoom-track:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.zoom-track.is-dragging .zoom-thumb { box-shadow: 0 0 0 5px rgba(167, 139, 250, .32); }
 .zoom-val { font-size: 10.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1147,4 +1197,667 @@ textarea.input { resize: vertical; min-height: 54px; }
 @media (pointer: coarse) {
   .tool-bar { display: none; }
   .ui-sec { display: none; }
+  /* 2026-12-24 手机端：星图自己接管手势（单指平移 / 双指缩放），不让浏览器抢走 */
+  #sky { touch-action: none; }
+  .planet:hover .core { transform: none; }
+  .tool-btn, .icon-btn, .dock-btn, .btn, .switch, .recent-chip { min-height: 44px; }
+  /* 2026-12-24 批 6：手机 +/− 改为 40 正圆（不再被 44 的 min-height 压成椭圆）；滑块轨道缩到 84px */
+  .zoom-ctl { gap: 4px; padding: 6px; }
+  .zoom-btn { width: 40px; height: 40px; border-radius: 50%; }
+  .zoom-reset { width: auto; height: 40px; min-height: 0; padding: 0 12px; border-radius: 999px; font-size: 12px; }
+  .zoom-track { height: 84px; }
+  .zoom-val { font-size: 11px; }
+  .icon-btn { min-width: 44px; }
+  .dock { right: 10px; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* ---------- 2026-12-24 手机端：只读遥控角标、口令闸门 ---------- */
+
+.remote-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(94, 234, 212, .55);
+  background: rgba(94, 234, 212, .10);
+  color: #a7f3e4;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.remote-badge[hidden] { display: none; }
+
+/* 手机端只读：模式切换、视图工具栏、新建按钮都不显示 */
+body.is-remote .dock-modes,
+body.is-remote .tool-bar,
+body.is-remote #btn-new-planet { display: none; }
+
+.gate {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  background: rgba(7, 11, 23, .97);
+}
+.gate[hidden] { display: none; }
+.gate-card {
+  width: 100%;
+  max-width: 360px;
+  min-width: 0;
+  box-sizing: border-box;
+  display: grid;
+  gap: 10px;
+  padding: 18px 18px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.gate-card h2 { margin: 0; font-size: 18px; }
+.gate-desc { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+.gate-form { display: grid; gap: 8px; }
+.gate-form label { font-size: 12.5px; color: var(--ink-3); }
+.gate-form input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #0b1222;
+  color: var(--ink);
+  font-size: 18px;
+  letter-spacing: .18em;
+  font-variant-numeric: tabular-nums;
+}
+.gate-form input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.gate-form .btn { min-height: 44px; justify-self: start; padding: 8px 18px; }
+.gate-err { margin: 0; min-height: 1.4em; font-size: 12.5px; color: #fca5a5; }
+body.has-gate { overflow: hidden; }
+.drawer-body { overscroll-behavior: contain; }
+
+/* ---------- 2026-12-24 批 6 / 批 7：手机顶栏折叠 · 星球视图 ---------- */
+
+.top-more { display: none; }
+.more-panel { display: none; }
+.more-ver { margin: 0; }
+
+body.compact-top .topbar { flex-wrap: wrap; row-gap: 4px; gap: 4px 8px; padding: 6px 10px; }
+body.compact-top .brand { flex: 1 1 auto; flex-wrap: wrap; gap: 2px 8px; }
+body.compact-top .brand h1 { font-size: 16px; }
+body.compact-top .brand-meta { flex: 1 1 100%; }
+body.compact-top .brand .sub { display: none; }
+body.compact-top .actions { width: auto; justify-content: flex-end; flex-wrap: nowrap; gap: 6px; margin-left: auto; }
+body.compact-top .actions > * { display: none; }
+body.compact-top .actions > .launcher-state { display: inline-flex; padding: 3px 8px; font-size: 11px; min-height: 0; }
+body.compact-top .actions > .top-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+body.compact-top .actions > .top-more:hover { border-color: rgba(148, 163, 184, .5); }
+body.compact-top .actions > .top-more:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+body.compact-top .actions > .more-panel:not([hidden]) {
+  display: flex;
+  position: absolute;
+  right: 10px;
+  top: calc(100% + 2px);
+  z-index: 45;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: min(240px, calc(100vw - 20px));
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(12, 18, 36, .96);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+}
+body.compact-top .more-panel .switch { min-height: 40px; justify-content: flex-start; }
+body.compact-top .more-panel .btn { min-height: 40px; }
+
+/* ---------- 星球视图（批 7） ---------- */
+
+.planet-view {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 45%, #070b17 0%, #04060f 62%);
+  color: var(--ink);
+  overscroll-behavior: contain;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.planet-view[hidden] { display: none; }
+body.pv-open .topbar,
+body.pv-open .main,
+body.pv-open .dock,
+body.pv-open .drawer { display: none; }
+
+.pv-globe {
+  position: absolute;
+  left: 50%;
+  top: 48%;
+  width: 480px;
+  height: 480px;
+  transform: translate(-50%, -50%);
+  transition: transform .4s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.pv-gl { display: block; width: 100%; height: 100%; }
+.pv-gl[hidden] { display: none; }
+.pv-svg { display: block; width: 100%; height: 100%; }
+.pv-svg[hidden] { display: none; }
+/* 2026-12-25 批 8：星穹星点画布 / 外部光晕 / 行星环（环 svg 是球体 2 倍见方，1.9R 才画得下） */
+.pv-sky {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+.pv-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.pv-ring {
+  position: absolute;
+  left: -50%;
+  top: -50%;
+  width: 200%;
+  height: 200%;
+  pointer-events: none;
+}
+/* 工具栏按既有设置显示在星球视图里时，下移到标题栏下方，避免盖住星球名 */
+.planet-view > .tool-bar { top: 62px; }
+.planet-view.tool-hand .pv-globe { cursor: grab; }
+.planet-view.is-dragging .pv-globe { cursor: grabbing; }
+
+.pv-head {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) 10px calc(16px + env(safe-area-inset-left, 0px));
+  background: linear-gradient(to bottom, rgba(4, 6, 15, .78), rgba(4, 6, 15, 0));
+  pointer-events: none;
+}
+.pv-head > * { pointer-events: auto; }
+.pv-back,
+.pv-btn {
+  appearance: none;
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(12, 18, 36, .82);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.pv-back:hover,
+.pv-btn:hover { border-color: rgba(148, 163, 184, .5); }
+.pv-back:focus-visible,
+.pv-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.pv-btn[aria-pressed="false"] { color: var(--ink-3); }
+.pv-title { flex: 1 1 auto; min-width: 0; }
+.pv-title h2 { margin: 0; font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-sub { margin: 0; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-hint {
+  position: absolute;
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  right: 160px;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 2;
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.pv-actions {
+  position: absolute;
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.pv-actions .btn { min-height: 40px; }
+#pv-mobile[hidden] { display: none; }
+.pv-nogl {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(70px + env(safe-area-inset-top, 0px));
+  z-index: 2;
+  margin: 0;
+  padding: 0 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.pv-nogl[hidden] { display: none; }
+
+/* ---------- 2026-12-25 批 11：星穹资源排布 M1（主城点 + 子卫星轨道 L8） ---------- */
+
+/* 卫星轨道 svg：#pv-sats 的 viewBox ±290，按 276.19% 铺开 → 1 单位 = 球直径 / 210（与 #pv-ring 的 1 单位同尺度） */
+.pv-sats {
+  position: absolute;
+  left: -88.095%;
+  top: -88.095%;
+  width: 276.19%;
+  height: 276.19%;
+  pointer-events: none;
+}
+/* 无 WebGL 降级：静态 SVG 球半径 96（球满铺 2D 见方）＝ 0.48d，轨道层按 0.96 缩一下才对得上球轮廓 */
+.pv-sats.is-fallback,
+.pv-markers.is-fallback { transform: scale(.96); transform-origin: 50% 50%; }
+.pv-sats path.pv-orbit { fill: none; stroke: rgba(203, 213, 225, .30); stroke-width: .8; stroke-linejoin: round; }
+.pv-sats path.pv-orbit.is-hot { stroke: rgba(226, 232, 240, .62); stroke-width: 1.2; }
+/* 球面资源点（主城点 + 卫星点）：容器不挡指针，只有按钮本身可点 */
+.pv-markers { position: absolute; inset: 0; pointer-events: none; }
+.pv-marker {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+.pv-marker[hidden] { display: none; }
+.pv-marker:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.pv-dot {
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #dbe4f0;
+  box-shadow: 0 0 0 1px rgba(4, 6, 15, .6);
+  transition: transform .12s ease-out, background .12s;
+}
+.pv-sat-marker .pv-dot { background: #cbd5e1; }
+.pv-city-marker .pv-dot {
+  width: 12px;
+  height: 12px;
+  background: #f1f5f9;
+  box-shadow: 0 0 0 2px rgba(4, 6, 15, .65), 0 0 0 3.5px rgba(226, 232, 240, .85);
+}
+.pv-marker:hover .pv-dot,
+.pv-marker.is-hot .pv-dot { transform: scale(1.3); background: #ffffff; }
+/* 左下资源条 chips（键盘 Tab 可达；底边让开 .pv-hint） */
+.pv-res {
+  position: absolute;
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  bottom: calc(40px + env(safe-area-inset-bottom, 0px));
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: min(52vw, 520px);
+  pointer-events: none;
+}
+.pv-res-note { margin: 0; font-size: 12px; color: var(--ink-3); }
+.pv-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(12, 18, 36, .82);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+.pv-chip:hover,
+.pv-chip.is-hot { border-color: rgba(148, 163, 184, .65); background: rgba(24, 34, 60, .92); }
+.pv-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.pv-chip-ic { color: #cbd5e1; font-size: 11px; line-height: 1; }
+.pv-chip-nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 星球视图自己的气泡（主图 #tip 在 .main 里，body.pv-open 时被隐藏） */
+.pv-tip[hidden] { display: none; }
+
+@media (max-width: 620px) {
+  .pv-head { gap: 8px; padding: calc(8px + env(safe-area-inset-top, 0px)) calc(10px + env(safe-area-inset-right, 0px)) 8px calc(10px + env(safe-area-inset-left, 0px)); }
+  .pv-title h2 { font-size: 16px; }
+  .pv-back, .pv-btn { min-height: 44px; }
+  .pv-actions .btn { min-height: 44px; }
+  .pv-hint { right: 16px; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  .pv-res { bottom: calc(94px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 32px); }
+  .pv-chip { min-height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pv-globe { transition: none; }
+  .pv-sats path.pv-orbit, .pv-dot { transition: none; }
+}
+
+/* ---------- 2026-12-25 批 9：拖拽改轨（编辑模式）+ 流放 ---------- */
+
+/* 拖动中：所有主轨环淡显亮到可读；候选轨整条高亮 */
+#sky.drag-orbits .orbit { stroke: rgba(148, 163, 184, .42); }
+#sky.drag-orbits .orbit.tier-standard { stroke: rgba(148, 163, 184, .24); }
+#sky.drag-orbits .orbit.is-drop { stroke: var(--focus); stroke-width: 2.4; }
+.stage.is-dragging { cursor: grabbing; }
+.stage.is-dragging .planet { cursor: grabbing; }
+.planet.is-dragging { cursor: grabbing; }
+.planet.is-dragging .core {
+  transform: scale(1.05);
+  filter: drop-shadow(0 6px 12px rgba(0, 0, 0, .55));
+}
+.planet.is-dragging .label { opacity: 1; }
+
+.drag-layer { pointer-events: none; }
+.drag-boundary {
+  fill: none;
+  stroke: rgba(147, 197, 253, .42);
+  stroke-width: 1.4;
+  stroke-dasharray: 6 6;
+}
+.drag-boundary.is-out { stroke: rgba(248, 113, 113, .9); }
+.drag-ghost {
+  fill: rgba(147, 197, 253, .14);
+  stroke: var(--focus);
+  stroke-width: 1.6;
+  stroke-dasharray: 4 3;
+}
+
+.drag-hint {
+  position: absolute;
+  z-index: 70;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(147, 197, 253, .5);
+  background: rgba(17, 26, 49, .96);
+  color: var(--ink);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate(14px, 14px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .4);
+}
+.drag-hint.is-out { border-color: rgba(248, 113, 113, .65); color: #fecaca; }
+.drag-hint.is-up { transform: translate(14px, calc(-100% - 14px)); }   /* 批 10：贴近舞台底部时翻到指针上方 */
+.drag-hint[hidden] { display: none; }
+
+/* 流放确认条：沿用 .confirm-box 的就地样式，浮在舞台上、靠近落点（不做全屏遮罩） */
+.stage-confirm {
+  position: absolute;
+  z-index: 72;
+  flex: none;
+  max-width: min(92%, 360px);
+  background: rgba(30, 18, 24, .96);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .45);
+}
+.stage-confirm .confirm-text { font-size: 13px; font-weight: 600; }
+.stage-confirm .confirm-sub { flex: 1 1 100%; margin: 0; font-size: 12px; color: #fecaca; }
+
+/* toast 可带动作按钮（批 9 撤销） */
+.toast.show.has-act { pointer-events: auto; }
+.toast-act {
+  margin-left: 10px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(147, 197, 253, .5);
+  background: rgba(147, 197, 253, .14);
+  color: #dbeafe;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.toast-act:hover { background: rgba(147, 197, 253, .24); }
+.toast-act:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .planet.is-dragging .core { transition: none; }
+}
+
+/* ---------- 2026-12-25 批 10：黑洞入口（左下角）+ 黑洞世界（回收站 / 流放区） ---------- */
+
+/* 黑洞可见时，左下角的说明条淡出让位 */
+body.bh-dock-open .hint { opacity: 0; }
+
+.bh-dock {
+  position: absolute;
+  left: 16px;
+  bottom: 14px;
+  z-index: 5;
+  width: 96px;
+  height: 64px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  opacity: 0;
+  transform: translateY(48px);
+  pointer-events: none;
+  transition: opacity .18s ease-out, transform .18s ease-out;
+}
+.bh-dock.is-on { opacity: 1; transform: translateY(0); pointer-events: auto; }
+.bh-dock:focus-visible { opacity: 1; transform: translateY(0); pointer-events: auto; outline: 2px solid var(--focus); outline-offset: 4px; }
+.bh-dock[hidden] { display: none; }
+.bh-art { display: block; width: 96px; height: 64px; overflow: visible; transform-origin: 34px 32px; transition: transform .18s ease-out; }
+.bh-disk { fill: none; stroke: rgba(253, 224, 171, .34); stroke-width: 1.4; transition: stroke .18s ease-out; }
+.bh-arc { fill: none; stroke: rgba(255, 226, 176, .72); stroke-width: 2; stroke-linecap: round; }
+.bh-core { fill: #04060f; stroke: rgba(253, 224, 171, .5); stroke-width: 1.2; }
+.bh-dust-dot { fill: #ffd9a0; opacity: .8; }
+.bh-text { fill: var(--ink-2); font-size: 11px; letter-spacing: .08em; }
+.bh-dock:hover .bh-art,
+.bh-dock:focus-visible .bh-art { transform: scale(1.04); }
+.bh-dock:hover .bh-disk,
+.bh-dock:focus-visible .bh-disk { stroke: rgba(255, 233, 190, .7); }
+/* 拖星球到黑洞命中区时的「张开」态：吸积盘放大、描边变亮（尘粒在 JS 里加速） */
+.bh-dock.is-open .bh-art { transform: scale(1.1); }
+.bh-dock.is-open .bh-disk { stroke: rgba(255, 233, 190, .95); }
+.bh-dock.is-open .bh-core { stroke: rgba(255, 233, 190, .9); }
+/* 丢入瞬间的脉冲 */
+.bh-dock.is-pulse .bh-art { animation: bhPulse .6s ease-out; }
+@keyframes bhPulse {
+  0% { transform: scale(1.1); }
+  45% { transform: scale(1.24); }
+  100% { transform: scale(1.1); }
+}
+.bh-tip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 6;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink);
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity .16s ease-out, transform .16s ease-out;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, .45);
+}
+.bh-dock:hover .bh-tip,
+.bh-dock:focus-visible .bh-tip { opacity: 1; transform: translateY(0); }
+
+/* ---- 黑洞世界（同页全屏视图，z 70：toast 80 仍在最上层） ---- */
+.bh-world {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  background: radial-gradient(900px 620px at 22% 110%, #171a2b 0%, #0a0d1a 45%, #04060f 80%);
+  color: var(--ink);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.bh-world[hidden] { display: none; }
+body.bh-world-open .topbar,
+body.bh-world-open .main,
+body.bh-world-open .dock,
+body.bh-world-open .drawer { display: none; }
+@keyframes bhWipe {
+  from { clip-path: circle(0 at var(--bh-ox, 50%) var(--bh-oy, 50%)); }
+  to { clip-path: circle(150vmax at var(--bh-ox, 50%) var(--bh-oy, 50%)); }
+}
+.bh-world.is-entering { animation: bhWipe .35s ease-out both; }
+
+.bh-backdrop {
+  position: absolute;
+  right: -60px;
+  bottom: -40px;
+  z-index: 0;
+  pointer-events: none;
+  opacity: .5;
+}
+.bh-bg-art { display: block; width: 420px; height: 280px; overflow: visible; }
+.bh-bg-art .bh-disk { stroke: rgba(253, 224, 171, .22); stroke-width: .8; }
+.bh-bg-art .bh-arc { stroke: rgba(255, 226, 176, .5); stroke-width: 1.2; }
+.bh-bg-art .bh-core { fill: #000; stroke: rgba(253, 224, 171, .32); stroke-width: .8; }
+
+.bh-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) 10px calc(20px + env(safe-area-inset-left, 0px));
+  flex: 0 0 auto;
+}
+.bh-heading { flex: 1 1 240px; min-width: 0; }
+.bh-title { margin: 0; font-size: 19px; font-weight: 600; }
+.bh-sub { margin: 2px 0 0; font-size: 12px; color: var(--ink-3); }
+
+.bh-body {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 0 calc(20px + env(safe-area-inset-right, 0px)) 28px calc(20px + env(safe-area-inset-left, 0px));
+}
+.bh-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bh-tab {
+  appearance: none;
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(12, 18, 36, .82);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.bh-tab:hover { border-color: rgba(148, 163, 184, .5); color: var(--ink); }
+.bh-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.bh-tab[aria-selected="true"] { color: var(--ink); border-color: rgba(147, 197, 253, .7); background: rgba(30, 41, 70, .92); }
+.bh-count {
+  display: inline-block;
+  min-width: 1.5em;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, .22);
+  font-size: 11px;
+  text-align: center;
+}
+.bh-empty-btn { margin-left: auto; min-height: 36px; }
+.bh-empty-btn[hidden] { display: none; }
+.bh-list { display: flex; flex-direction: column; gap: 8px; }
+.bh-list:empty { display: none; }
+.bh-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(12, 18, 36, .74);
+}
+.bh-meta { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bh-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.bh-info { font-size: 12px; color: var(--ink-3); overflow-wrap: anywhere; }
+.bh-chip {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.bh-acts { display: flex; gap: 6px; margin-left: auto; }
+.bh-row .confirm-box { width: 100%; }
+.bh-blank {
+  margin: 0;
+  padding: 18px;
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.bh-blank[hidden] { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bh-dock,
+  .bh-art,
+  .bh-tip,
+  .bh-disk,
+  .hint { transition: none; }
+  .bh-dock.is-pulse .bh-art { animation: none; }
+  .bh-world.is-entering { animation: none; }
 }
