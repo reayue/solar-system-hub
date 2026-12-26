@@ -32,16 +32,22 @@
    POST /api/blackhole/purge {key}（彻底销毁单条）、POST /api/blackhole/empty {}（只清回收站，不动流放区）。
    blackhole[] 条目 {planet, reason, at, fromOrbit}；key = "<at>|<planet.id>"。remote_config 不下发 blackhole。
    以上接口都不在 REMOTE_POST_ALLOWED（手机只读照旧拦得住）。
+15. 批 12（2026-12-25）：材质球 + 球面贴图接入。POST /api/texture {id, dataUrl}（只收 dataUrl，前缀白名单
+   png / jpeg / webp、base64 解码 ≤512KB、魔术字节校验 → 写 tex/<id>.<ext>，同名覆盖；锁定星球拒 409；
+   不进 REMOTE_POST_ALLOWED）、GET /tex/<file>（同源只读贴图，Cache-Control: no-store）、sanitize_look 白名单
+   加 look.custom（^tex/[a-z0-9-]+\\.(png|jpg|webp)$ 且文件存在）；tex/ 按需创建，不进 _backups。
 
 启动：python 启动器.py --port 8799
 手机端：python 启动器.py --port 8799 --lan（同 Wi-Fi 手机打开 http://<电脑局域网IP>:8799/，输入窗口里的手机口令）
-版本：APP_VERSION（v0.1.4，三段式 0.1.4）+ APP_BUILD（Build-261225.14，年份后两位+月+日.累计构建次数），与页面 太阳系.js 保持一致，
+版本：APP_VERSION（v0.1.5，三段式 0.1.5）+ APP_BUILD（Build-261225.15，年份后两位+月+日.累计构建次数），与页面 太阳系.js 保持一致，
 通过 GET /api/version 握手，版本不一致时页面顶部给出重启提示。
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -64,14 +70,15 @@ CONFIG_PATH = BASE / "planets.json"
 RECENT_PATH = BASE / "recent-opens.json"
 METRICS_PATH = BASE / "open-metrics.json"
 PRESETS_DIR = BASE / "presets"
-APP_VERSION = "0.1.4"
-APP_BUILD = "Build-261225.14"
+TEX_DIR = BASE / "tex"
+APP_VERSION = "0.1.5"
+APP_BUILD = "Build-261225.15"
 VERSION_TEXT = f"v{APP_VERSION} {APP_BUILD}"
 STARTED_AT = datetime.now().isoformat(timespec="seconds")
 DEFAULT_PORT = 8799
 PROBE_TIMEOUT = 0.35
 START_WAIT_SECONDS = 12
-STATUS_TTL_SECONDS = 5
+STATUS_TTL_SECONDS = 30   # 2026-12-26 性能：与页面 15 秒轮询对齐（30s 内复用探测结果）
 JOB_TIMEOUT_SECONDS = START_WAIT_SECONDS + 6
 RECENT_LIMIT = 20
 METRIC_LIMIT = 200
@@ -84,6 +91,11 @@ SAT_LIST_LIMIT = 40
 ENTRY_TYPES = ("cmd+web", "file", "folder", "cmd", "obsidian", "unknown")
 TIER_KEYS = ("major", "standard", "draft")
 LOOK_PATTERNS = ("plain", "bands", "spots")
+LOOK_CUSTOM_RE = re.compile(r"^tex/[a-z0-9-]+\.(png|jpg|webp)$")
+TEX_NAME_RE = re.compile(r"^[a-z0-9-]+\.(png|jpg|webp)$")
+TEX_DATAURL_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/]+={0,2})$")
+TEXTURE_MAX_BYTES = 512 * 1024
+TEXTURE_BODY_LIMIT = 2 * 1024 * 1024
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _config_lock = threading.Lock()
@@ -120,6 +132,24 @@ if os.name == "nt":
 
 _runtime_lock = threading.Lock()
 _runtime_cache: dict = {"at": 0.0, "mtime": 0.0, "data": None}
+
+# 2026-12-26 性能：静态文件 / 贴图按 (mtime_ns, size) 缓存，文件没改就不重复读盘（no-store 语义不变）
+_file_cache_lock = threading.Lock()
+_file_cache: dict[str, tuple[int, int, bytes]] = {}
+
+
+def cached_file_bytes(path: Path) -> bytes:
+    """读文件字节；同一路径、mtime_ns 与大小都没变时直接用内存缓存。"""
+    st = path.stat()
+    key = str(path)
+    with _file_cache_lock:
+        hit = _file_cache.get(key)
+        if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return hit[2]
+    data = path.read_bytes()
+    with _file_cache_lock:
+        _file_cache[key] = (st.st_mtime_ns, st.st_size, data)
+    return data
 
 _jobs_lock = threading.Lock()
 _jobs: dict[str, dict] = {}
@@ -295,7 +325,7 @@ def runtime_for(planet: dict, cfg: dict) -> dict:
 
 
 def all_runtime(cfg: dict, fresh: bool = False) -> dict:
-    """所有行星的运行时状态：5 秒 TTL 缓存 + 多线程并行探测，避免串行等待。"""
+    """所有行星的运行时状态：30 秒 TTL 缓存 + 多线程并行探测，避免串行等待。"""
     mtime = config_mtime()
     with _runtime_lock:
         cached = _runtime_cache["data"]
@@ -404,6 +434,13 @@ def run_open_job(pid: str, planet: dict, cfg: dict, t0: float | None = None) -> 
 # ---------- 最近打开 ----------
 
 
+def write_json_atomic(path: Path, data) -> None:
+    """2026-12-26 修补：原子写 JSON（tmp + os.replace）——写一半被打断也不会把整份记录清空。"""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def load_recent() -> list:
     if not RECENT_PATH.exists():
         return []
@@ -428,7 +465,7 @@ def record_recent(planet: dict, open_ms: int | None = None) -> None:
         items.insert(0, rec)
         items = items[:RECENT_LIMIT]
         try:
-            RECENT_PATH.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_json_atomic(RECENT_PATH, items)
         except OSError as exc:
             log(f"写入最近打开失败：{exc}")
 
@@ -463,7 +500,7 @@ def record_metric(planet: dict, open_ms: int, result: str, action: str = "") -> 
         items.insert(0, rec)
         items = items[:METRIC_LIMIT]
         try:
-            METRICS_PATH.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+            write_json_atomic(METRICS_PATH, items)
         except OSError as exc:
             log(f"写入打开度量失败：{exc}")
 
@@ -753,6 +790,31 @@ def open_satellite_item(cfg: dict, planet_id: str, sat_id: str, name: str) -> di
 # ---------- 配置写回（编辑模式） ----------
 
 
+def prune_texture_siblings(cfg: dict, pid: str, keep: str) -> None:
+    """2026-12-26 修补：换格式覆盖后，删掉同 id 其它后缀的旧贴图（配置与黑洞记录里没人引用的才删）。"""
+    refs = {keep}
+    for p in cfg.get("planets") or []:
+        lk = p.get("look") if isinstance(p, dict) else None
+        if isinstance(lk, dict) and isinstance(lk.get("custom"), str):
+            refs.add(lk["custom"])
+    for e in blackhole_list(cfg):
+        pl = e.get("planet") if isinstance(e, dict) else None
+        lk = pl.get("look") if isinstance(pl, dict) else None
+        if isinstance(lk, dict) and isinstance(lk.get("custom"), str):
+            refs.add(lk["custom"])   # 黑洞世界里的记录恢复后还要用，不能删
+    for other in ("png", "jpg", "webp"):
+        rel = f"tex/{pid}.{other}"
+        if rel in refs:
+            continue
+        stale = TEX_DIR / f"{pid}.{other}"
+        try:
+            if stale.is_file():
+                stale.unlink()
+                log(f"texture {pid}: 清掉旧后缀贴图 {rel}")
+        except OSError:
+            pass
+
+
 def next_orbit(cfg: dict) -> float:
     vals = [
         p.get("orbit")
@@ -810,6 +872,17 @@ def sanitize_entry(raw) -> tuple[dict | None, str]:
     return entry, ""
 
 
+def texture_magic_ok(ext: str, data: bytes) -> bool:
+    """批 12：贴图魔术字节校验（png / jpg / webp），不接受伪装成图片的其它内容。"""
+    if ext == "png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == "jpg":
+        return data.startswith(b"\xff\xd8\xff")
+    if ext == "webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
 def sanitize_look(raw) -> tuple[dict | None, str]:
     if raw is None:
         return None, ""
@@ -827,6 +900,19 @@ def sanitize_look(raw) -> tuple[dict | None, str]:
         if not HEX_RE.match(color2):
             return None, "次色必须是 #RRGGBB 格式"
         look["color2"] = color2
+    # 批 12：自定义贴图（材质球）——只认 tex/<英文 id>.<png|jpg|webp> 且文件真实存在
+    custom = _s(raw.get("custom"))
+    if custom:
+        if not LOOK_CUSTOM_RE.match(custom):
+            return None, "贴图路径不合法：只能是 tex/<英文 id>.png|jpg|webp"
+        try:
+            tex_file = (BASE / custom).resolve()
+            tex_ok = tex_file.parent == TEX_DIR.resolve() and tex_file.is_file()
+        except OSError:
+            tex_ok = False
+        if not tex_ok:
+            return None, f"贴图文件不存在：{custom}（请重新选择图片上传）"
+        look["custom"] = custom
     return look, ""
 
 
@@ -1084,10 +1170,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_static(self, filename: str, ctype: str) -> None:
         path = BASE / filename
-        if not path.exists():
+        try:
+            data = cached_file_bytes(path)   # 2026-12-26 性能：按 mtime 缓存，不重复读整文件
+        except OSError:
             self._send_json({"ok": False, "message": f"静态文件不存在：{filename}"}, 404)
             return
-        data = path.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -1095,9 +1182,30 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_json(self) -> dict:
+    def _send_texture_file(self, path: str) -> bool:
+        """批 12：同源只读贴图 tex/<id>.<png|jpg|webp>；no-store 保证同名覆盖后立刻拿到新图。"""
+        name = path[len("/tex/"):]
+        if not TEX_NAME_RE.match(name):
+            return False
+        target = TEX_DIR / name
+        try:
+            if not target.is_file() or target.resolve().parent != TEX_DIR.resolve():
+                return False
+            data = cached_file_bytes(target)   # 2026-12-26 性能：贴图按 mtime 缓存（同名覆盖后 mtime 变 → 取新图）
+        except OSError:
+            return False
+        ctype = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}[name.rsplit(".", 1)[1]]
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+        return True
+
+    def _read_json(self, limit: int = JSON_BODY_LIMIT) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > JSON_BODY_LIMIT:
+        if length <= 0 or length > limit:
             return {}
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -1105,9 +1213,9 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _state_payload(self, cfg: dict, remote: bool = False) -> dict:
+    def _state_payload(self, cfg: dict, remote: bool = False, fresh: bool = False) -> dict:
         return {
-            "runtime": all_runtime(cfg),
+            "runtime": all_runtime(cfg, fresh),
             "jobs": job_snapshot(),
             "recent": load_recent(),
             "metrics": load_metrics(),
@@ -1150,6 +1258,10 @@ class Handler(BaseHTTPRequestHandler):
         if role == "guest" and path != "/api/version":
             self._deny_guest()
             return
+        if path.startswith("/tex/"):
+            if not self._send_texture_file(path):
+                self._send_json({"ok": False, "message": "贴图不存在"}, 404)
+            return
         if path == "/api/version":
             self._send_json({
                 "ok": True,
@@ -1167,7 +1279,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(payload)
             return
         if path == "/api/status":
-            self._send_json(self._state_payload(load_config(), self.remote))
+            # 2026-12-26：默认吃 30 秒缓存；页面「刷新状态」按钮带 ?fresh=1 才强制重新探测端口
+            fresh = "1" in urllib.parse.parse_qs(parsed.query).get("fresh", [])
+            self._send_json(self._state_payload(load_config(), self.remote, fresh))
             return
         if path == "/api/presets":
             if self.remote:
@@ -1226,6 +1340,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/edit/reorder",
             "/api/edit/exile",
             "/api/edit/drop",
+            "/api/texture",
             "/api/blackhole/restore",
             "/api/blackhole/purge",
             "/api/blackhole/empty",
@@ -1242,7 +1357,7 @@ class Handler(BaseHTTPRequestHandler):
         if role == "remote" and path not in REMOTE_POST_ALLOWED:
             self._deny_remote()
             return
-        payload = self._read_json()
+        payload = self._read_json(TEXTURE_BODY_LIMIT if path == "/api/texture" else JSON_BODY_LIMIT)
         cfg = load_config()
 
         if path == "/api/open":
@@ -1352,6 +1467,10 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_edit_drop(payload)
             return
 
+        if path == "/api/texture":
+            self._handle_texture(payload)
+            return
+
         if path == "/api/blackhole/restore":
             self._handle_blackhole_restore(payload)
             return
@@ -1410,6 +1529,72 @@ class Handler(BaseHTTPRequestHandler):
         cookie = f"{AUTH_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={AUTH_TOKEN_TTL_SECONDS}"
         self._send_json({"ok": True, "message": "口令正确"}, 200, {"Set-Cookie": cookie})
 
+    def _handle_texture(self, payload: dict) -> None:
+        """批 12：上传自定义贴图（材质球）——只收 dataUrl（不收路径），校验后写 tex/<id>.<ext>（同名覆盖）。"""
+        pid = str(payload.get("id") or "").strip()
+        if not ID_RE.match(pid):
+            self._send_json({"ok": False, "message": "星球 id 不合法：只能用小写字母、数字、连字符"}, 400)
+            return
+        data_url = payload.get("dataUrl")
+        if not isinstance(data_url, str) or not data_url:
+            self._send_json({"ok": False, "message": "缺少 dataUrl：只收前端上传的图片数据，不收路径"}, 400)
+            return
+        m = TEX_DATAURL_RE.match(data_url.strip())
+        if not m:
+            self._send_json({"ok": False, "message": "图片格式不对：只支持 PNG / JPEG / WebP（dataUrl）"}, 400)
+            return
+        sub = m.group(1).lower()
+        ext = "jpg" if sub in ("jpeg", "jpg") else sub
+        try:
+            raw = base64.b64decode(m.group(2), validate=True)
+        except (binascii.Error, ValueError):
+            self._send_json({"ok": False, "message": "图片数据不是合法的 base64"}, 400)
+            return
+        if not raw:
+            self._send_json({"ok": False, "message": "图片数据是空的"}, 400)
+            return
+        if len(raw) > TEXTURE_MAX_BYTES:
+            self._send_json({"ok": False, "message": f"图片太大：{len(raw) // 1024}KB，上限 512KB（请换小一点的图）"}, 413)
+            return
+        if not texture_magic_ok(ext, raw):
+            self._send_json({"ok": False, "message": f"图片内容是坏的：不是有效的 {ext.upper()} 图片"}, 400)
+            return
+        with _config_lock:
+            cfg = load_config()
+            _, existing = find_planet(cfg, pid)
+            if existing is None and payload.get("new") is not True:
+                # 2026-12-26 修补：配置里没有这颗星就拒绝，避免误调接口写出孤儿贴图；
+                # 编辑抽屉「新建星球」上传时带 new: true，照旧可以先传贴图再保存
+                self._send_json(
+                    {"ok": False, "message": f"行星不在配置里：{pid}（先保存星球再传贴图）"},
+                    400,
+                )
+                return
+            if existing is not None and existing.get("locked"):
+                self._send_json(
+                    {"ok": False, "message": f"{existing.get('name') or pid} 已锁定：先在中枢设置里解锁再编辑"},
+                    409,
+                )
+                return
+        target = TEX_DIR / (pid + "." + ext)
+        tmp = None
+        try:
+            TEX_DIR.mkdir(exist_ok=True)
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, target)
+        except OSError as exc:
+            if tmp is not None:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            self._send_json({"ok": False, "message": f"贴图写不进去：{exc}"}, 500)
+            return
+        rel = f"tex/{pid}.{ext}"
+        log(f"texture {pid}: 写入 {rel}（{len(raw)} 字节）")
+        self._send_json({"ok": True, "path": rel, "size": len(raw), "message": f"贴图已上传（{rel}）"})
+
     def _handle_edit_planet(self, payload: dict) -> None:
         raw = payload.get("planet")
         if not isinstance(raw, dict):
@@ -1439,6 +1624,10 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 self._send_json({"ok": False, "message": err}, 500)
                 return
+            lk_saved = planet.get("look") if isinstance(planet.get("look"), dict) else {}
+            keep_tex = lk_saved.get("custom") if isinstance(lk_saved.get("custom"), str) else ""
+            if keep_tex:
+                prune_texture_siblings(cfg, planet["id"], keep_tex)   # B2：换格式覆盖后清旧后缀
         log(f"edit planet {planet['id']}: {'新建' if is_new else '更新'}「{planet['name']}」")
         self._send_json({
             "ok": True,
