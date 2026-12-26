@@ -3,8 +3,8 @@
   'use strict';
 
   var NS = 'http://www.w3.org/2000/svg';
-  var APP_VERSION = '0.1.4';
-  var APP_BUILD = 'Build-261225.14';
+  var APP_VERSION = '0.1.5';
+  var APP_BUILD = 'Build-261225.15';
   var VERSION_LABEL = 'v' + APP_VERSION + ' ' + APP_BUILD;
   var CX = 500;
   var CY = 500;
@@ -29,6 +29,10 @@
   var SUN_DBLCLICK_DELAY_MS = 180;
   var KUIPER_KEY = 'solar.kuiper';
   var TOOLBAR_KEY = 'solar.toolbar';
+  var PV_SAT_KEY = 'solar.pvsat';       // 批 12 修补：星球视图子卫星点大小（px）
+  var PV_SAT_MIN = 8;
+  var PV_SAT_MAX = 32;
+  var PV_SAT_DEFAULT = 16;
   var STAR_CELL = 500;            // 星空按 500×500 世界坐标分格：同格星点恒定，缩放/平移不重排
   var STAR_PER_CELL = 35;         // 每格星数（约 0.00014 颗/世界坐标平方，与原基视野密度一致）
 
@@ -48,6 +52,7 @@
     view: { zoom: 1, cx: CX, cy: CY },
     tool: 'select',
     toolbarOn: false,
+    satSize: PV_SAT_DEFAULT,
     pan: null,
     panMoved: false,
     panEndAt: 0,
@@ -212,7 +217,8 @@
       glow: clamp(glow, 0, 1),
       pattern: l.pattern || 'plain',
       ring: !!l.ring,
-      color2: l.color2 || ''
+      color2: l.color2 || '',
+      custom: typeof l.custom === 'string' && /^tex\/[a-z0-9-]+\.(png|jpg|webp)$/.test(l.custom) ? l.custom : ''
     };
   }
 
@@ -266,6 +272,52 @@
         }));
       });
     }
+  }
+
+  /* 批 12：自定义贴图（材质球）——主图 bodyG 里底圆之后、纹理之前铺一张方图，裁在圆内随自转；不接 <pattern> */
+  function appendLookTexture(parent, p, pr, lk) {
+    if (!lk.custom) return;
+    var img = svgEl('image', {
+      'class': 'body-tex',
+      href: lk.custom,
+      x: (-pr).toFixed(1),
+      y: (-pr).toFixed(1),
+      width: (pr * 2).toFixed(1),
+      height: (pr * 2).toFixed(1),
+      preserveAspectRatio: 'xMidYMid slice'
+    });
+    img.style.setProperty('--spin', (9 + ((p.orbit || 1) * 2.2)).toFixed(1) + 's');
+    parent.appendChild(img);
+  }
+
+  var texBallSeq = 0;   // 2026-12-26 修补：材质球 clipPath 的唯一序号（多处同时画不互抢 clip）
+
+  /* 批 12：编辑抽屉「贴图」块的 72×72 材质球预览（实时反映 色 / 纹理 / 贴图 / 行星环 / 光晕） */
+  function drawTexBall(host, p) {
+    if (!host) return;
+    host.textContent = '';
+    var lk = lookOf(p);
+    var pr = 48;
+    var svg = svgEl('svg', { viewBox: '-100 -100 200 200', 'aria-hidden': 'true', focusable: 'false' });
+    var defs = svgEl('defs');
+    texBallSeq += 1;
+    var clipId = 'texball-clip-' + texBallSeq;
+    var clip = svgEl('clipPath', { id: clipId });
+    clip.appendChild(svgEl('circle', { r: String(pr) }));
+    defs.appendChild(clip);
+    svg.appendChild(defs);
+    svg.appendChild(svgEl('circle', {
+      r: (pr * (1.35 + lk.glow * 0.9)).toFixed(1),
+      fill: planetColor(p),
+      opacity: (0.06 + lk.glow * 0.24).toFixed(2)
+    }));
+    appendLookStroke(svg, p, pr, lk, lk.color2);
+    var g = svgEl('g', { 'clip-path': 'url(#' + clipId + ')' });
+    g.appendChild(svgEl('circle', { r: String(pr), fill: planetColor(p) }));
+    appendLookTexture(g, p, pr, lk);
+    appendLookPattern(g, p, pr, lk);
+    svg.appendChild(g);
+    host.appendChild(svg);
   }
 
   function planetColor(p) {
@@ -369,8 +421,9 @@
   function zoomFromSliderY(clientY) {
     if (!zoomTrackEl) return;
     var rect = zoomTrackEl.getBoundingClientRect();
-    var t = 1 - (clientY - rect.top) / Math.max(1, rect.height);
-    setZoom(ZOOM_MIN + clamp(t, 0, 1) * (ZOOM_MAX - ZOOM_MIN));
+    var pad = 9;                       // 与 .zoom-thumb 的 9px 上下留边一致：拇指中心贴指针
+    var t = 1 - clamp((clientY - rect.top - pad) / Math.max(1, rect.height - pad * 2), 0, 1);
+    setZoom(ZOOM_MIN + t * (ZOOM_MAX - ZOOM_MIN));
   }
 
   /* 按当前 zoom / 中心点把 viewBox、字号、热区一起算出来并重绘 */
@@ -493,6 +546,20 @@
     state.toolbarOn = !!on;
     if (toolBarEl) toolBarEl.hidden = !state.toolbarOn;
     try { window.localStorage.setItem(TOOLBAR_KEY, state.toolbarOn ? '1' : '0'); } catch (e) { /* 隐私模式忽略 */ }
+  }
+
+  /* 2026-12-26 批 12 修补：星球视图子卫星点大小（默认 16px，可调 8–32px，存本机 localStorage） */
+  function applyPvSatSize() {
+    if (!document.documentElement) return;
+    document.documentElement.style.setProperty('--pv-sat-dot', state.satSize + 'px');
+  }
+
+  function setPvSatSize(v) {
+    var n = Math.round(Number(v));
+    if (!isFinite(n)) n = PV_SAT_DEFAULT;
+    state.satSize = clamp(n, PV_SAT_MIN, PV_SAT_MAX);
+    try { window.localStorage.setItem(PV_SAT_KEY, String(state.satSize)); } catch (e) { /* 隐私模式忽略 */ }
+    applyPvSatSize();
   }
 
   /* ---------- 2026-12-24 增补：手机触屏手势（双指缩放 / 单指平移 / 轻点仍算点击） ---------- */
@@ -1281,8 +1348,9 @@
       Array.prototype.forEach.call(dots, function (dot, i) {
         var sp = BH_DUST_SPEC[i % BH_DUST_SPEC.length];
         var ang = d.dustPhase + sp.a;
-        dot.setAttribute('cx', (34 + 30 * sp.r * Math.cos(ang)).toFixed(1));
-        dot.setAttribute('cy', (32 + 9 * sp.r * Math.sin(ang)).toFixed(1));
+        // 批 12 修补：尘粒沿新的吸积环圆周（r=15）外缘转，不再沿旧的扁椭圆
+        dot.setAttribute('cx', (34 + 17 * sp.r * Math.cos(ang)).toFixed(1));
+        dot.setAttribute('cy', (32 + 17 * sp.r * Math.sin(ang)).toFixed(1));
       });
       d.dustRaf = requestAnimationFrame(step);
     }
@@ -1965,13 +2033,14 @@
     if (layers.defs) layers.defs.appendChild(clip);
     var bodyG = svgEl('g', { 'class': 'body-art', 'clip-path': 'url(#' + clipId + ')' });
     bodyG.appendChild(svgEl('circle', { 'class': 'body', r: pr.toFixed(1), fill: planetColor(p) }));
+    appendLookTexture(bodyG, p, pr, lk);   // 批 12：自定义贴图（材质球）
     appendLookPattern(bodyG, p, pr, lk);
     core.appendChild(bodyG);
 
     // 自转标记（有纹理时弱化，避免盖住条纹 / 斑点）
     var spin = svgEl('g', { 'class': 'spin' });
     spin.style.setProperty('--spin', (9 + ((p.orbit || 1) * 2.2)).toFixed(1) + 's');
-    if (lk.pattern === 'plain') {
+    if (lk.pattern === 'plain' && !lk.custom) {   // 2026-12-26 修补：贴图已在球面上，不再叠自转高光点
       spin.appendChild(svgEl('circle', { cx: (pr * 0.42).toFixed(1), cy: (-pr * 0.12).toFixed(1), r: (pr * 0.24).toFixed(1), fill: '#ffffff', opacity: '.42' }));
       spin.appendChild(svgEl('circle', { cx: (-pr * 0.42).toFixed(1), cy: (pr * 0.25).toFixed(1), r: (pr * 0.16).toFixed(1), fill: '#000000', opacity: '.26' }));
     }
@@ -2236,6 +2305,18 @@
   var PV_TW = 512, PV_TH = 256;     // 球面纹理：512×256 等距柱状，行 0 = 北极
   var PV_MESH_LON = 96, PV_MESH_LAT = 48;
   var pvTexCache = new Map();
+  var pvTexImgCache = new Map();    // 批 12：自定义贴图（look.custom）加载缓存：path → { state, canvas, cbs }
+  var PV_TEX_CACHE_MAX = 4;         // 2026-12-26 性能：两个缓存各留最近 4 条，逛很多星球不累积内存
+  function pvTrimCache(map, max, busyState) {
+    if (map.size <= max) return;
+    var drop = [];
+    map.forEach(function (v, k) {
+      if (map.size - drop.length <= max) return;
+      if (busyState && v && v.state === busyState) return;   // 还在加载的条目（回调挂着）先不动
+      drop.push(k);
+    });
+    for (var i = 0; i < drop.length; i++) map.delete(drop[i]);
+  }
   var pvRaf = 0, pvLastTs = 0;
   // 2026-12-25 修补：WebGL 上下文与 GL 对象跨次进入复用（退出时不再主动丢上下文），
   // 否则同一个 canvas 丢掉上下文后，第二次进入拿到的是已丢失的上下文 → 球体空白。
@@ -2492,11 +2573,28 @@
     gl.enable(gl.DEPTH_TEST);
 
     // 纹理：512×256，行 0 = 北极；mipmap + 各向异性，避免斑马纹（spike v2 修正 2）
+    // 批 12：look.custom 存在时优先用它（异步加载完成后重传；失败回退程序纹理）
+    var lk = lookOf(p);
     var texCanvas = pvTexCanvas(p);
     var tex = gl.createTexture();
+    pvUploadTex(gl, tex, texCanvas);
+
+    pv.uYaw = gl.getUniformLocation(prog, 'uYaw');
+    pv.uPitch = gl.getUniformLocation(prog, 'uPitch');
+    gl.uniform3f(gl.getUniformLocation(prog, 'uSun'), -0.55, 0.35, 0.76);
+    gl.uniform1f(gl.getUniformLocation(prog, 'uRim'), 0.35 + 0.65 * lk.glow);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);
+    pv.idxCount = idx.length;
+    pv.texCanvas = texCanvas;
+    pvGLRes = { prog: prog, vbo: vbo, ibo: ibo, tex: tex };   // 2026-12-25：留着下次进入前释放
+    if (lk.custom) pvApplyCustomTex(pv, tex, lk.custom);
+  }
+
+  /* 批 12：纹理上传（mipmap + 各向异性 4x；程序纹理与自定义贴图共用） */
+  function pvUploadTex(gl, tex, src) {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, texCanvas);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -2504,21 +2602,58 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     var aniso = gl.getExtension('EXT_texture_filter_anisotropic') || gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
     if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  }
 
-    pv.uYaw = gl.getUniformLocation(prog, 'uYaw');
-    pv.uPitch = gl.getUniformLocation(prog, 'uPitch');
-    gl.uniform3f(gl.getUniformLocation(prog, 'uSun'), -0.55, 0.35, 0.76);
-    var lk = lookOf(p);
-    gl.uniform1f(gl.getUniformLocation(prog, 'uRim'), 0.35 + 0.65 * lk.glow);
-    gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);
-    pv.idxCount = idx.length;
-    pv.texCanvas = texCanvas;
-    pvGLRes = { prog: prog, vbo: vbo, ibo: ibo, tex: tex };   // 2026-12-25：留着下次进入前释放
+  /* 批 12：球面贴图接入（R2-Q10）—— look.custom 优先于程序纹理。
+     方图当等距柱状用（两极拉伸可接受）：先画进 512×256 画布（2 的幂 → mipmap / REPEAT 合法）；
+     new Image() 异步加载，加载完若仍停在这颗星球的 GL 资源上就重传；onerror 回退程序纹理 */
+  function pvCustomTexCanvas(img) {
+    var cv = document.createElement('canvas');
+    cv.width = PV_TW;
+    cv.height = PV_TH;
+    var ctx = cv.getContext('2d');
+    if (!ctx) return null;
+    try { ctx.drawImage(img, 0, 0, PV_TW, PV_TH); } catch (e) { return null; }
+    return cv;
+  }
+
+  function pvApplyCustomTex(pv, tex, path) {
+    var hit = pvTexImgCache.get(path);
+    if (hit && hit.state === 'ok') {
+      if (hit.canvas && pv.gl && !pv.glLost) pvUploadTex(pv.gl, tex, hit.canvas);
+      return;
+    }
+    if (hit && hit.state === 'err') return;   // 加载失败：保留程序纹理
+    if (!hit) {
+      hit = { state: 'loading', canvas: null, cbs: [] };
+      pvTexImgCache.set(path, hit);
+      pvTrimCache(pvTexImgCache, PV_TEX_CACHE_MAX, 'loading');
+      var img = new Image();
+      img.onload = function () {
+        var cv = pvCustomTexCanvas(img);
+        hit.state = cv ? 'ok' : 'err';
+        hit.canvas = cv;
+        var cbs = hit.cbs;
+        hit.cbs = [];
+        for (var i = 0; i < cbs.length; i++) { try { cbs[i](cv); } catch (e) { /* 忽略 */ } }
+      };
+      img.onerror = function () {
+        hit.state = 'err';
+        hit.cbs = [];
+      };
+      img.src = path;
+    }
+    hit.cbs.push(function (cv) {
+      if (!cv || state.planetView !== pv || pv.glLost || !pv.gl) return;
+      if (!pvGLRes || pvGLRes.tex !== tex) return;
+      pvUploadTex(pv.gl, tex, cv);
+      if (state.reduced) pvDraw(pv);   // 降动效没有 rAF：重传后补一帧
+    });
   }
 
   function pvTexCanvas(p) {
     var lk = lookOf(p);
-    var key = p.id + '|' + (p.color || '') + '|' + lk.pattern + '|' + lk.color2 + '|' + lk.ring + '|' + lk.glow;
+    var key = p.id + '|' + (p.color || '') + '|' + lk.pattern + '|' + lk.color2 + '|' + lk.ring + '|' + lk.glow + '|' + lk.custom;
     var hit = pvTexCache.get(p.id);
     if (hit && hit.key === key) return hit.canvas;
     var cv = document.createElement('canvas');
@@ -2558,6 +2693,7 @@
     ctx.fillRect(0, PV_TH - capH, PV_TW, capH);
     ctx.globalAlpha = 1;
     pvTexCache.set(p.id, { key: key, canvas: cv });
+    pvTrimCache(pvTexCache, PV_TEX_CACHE_MAX, null);
     return cv;
   }
 
@@ -2583,7 +2719,10 @@
     pvSvgEl.appendChild(defs);
     pvSvgEl.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 96, fill: base }));
     var g = svgEl('g', { 'clip-path': 'url(#pv-clip)' });
-    if (lk.pattern === 'bands') {
+    if (lk.custom) {
+      // 批 12：无 WebGL 降级球也铺自定义贴图（静态，不随转动）
+      g.appendChild(svgEl('image', { 'class': 'body-tex', href: lk.custom, x: -100, y: -100, width: 200, height: 200, preserveAspectRatio: 'xMidYMid slice' }));
+    } else if (lk.pattern === 'bands') {
       [[-56, 24], [-18, 32], [26, 20]].forEach(function (b) {
         g.appendChild(svgEl('rect', { x: -100, y: b[0], width: 200, height: b[1], fill: c2, opacity: '.45' }));
       });
@@ -4010,10 +4149,10 @@
 
   /* ---------- 刷新状态 ---------- */
 
-  function refreshStatus() {
+  function refreshStatus(fresh) {
     if (state.gateShown) return Promise.resolve(null);
     if (state.refreshing) return state.refreshing;
-    state.refreshing = requestJson('/api/status', { cache: 'no-store' }, 6000)
+    state.refreshing = requestJson('/api/status' + (fresh ? '?fresh=1' : ''), { cache: 'no-store' }, 6000)
       .then(function (data) {
         if (data && data.authRequired) { showGate(); return null; }
         setLauncherOnline(true);
@@ -4022,10 +4161,10 @@
         state.recent = data.recent || [];
         if (data.metrics) state.metrics = data.metrics;
         var sig = JSON.stringify([state.runtime, state.jobs, state.recent]);
-        if (sig !== state.lastStatusSig) {
-          state.lastStatusSig = sig;
-          state.lastCheck = Date.now();
-        }
+        // 2026-12-26 性能：状态没变就跳过整批 DOM 写（配置 / 选中 / 搜索变了时那些函数自己会重画）
+        if (sig === state.lastStatusSig) return data;
+        state.lastStatusSig = sig;
+        state.lastCheck = Date.now();
         updateRows();
         updateBadges();
         updateMeta();
@@ -4359,6 +4498,7 @@
 
     var bodyG = svgEl('g', { 'clip-path': 'url(#' + clipId + ')' });
     bodyG.appendChild(svgEl('circle', { cx: 0, cy: 0, r: pr.toFixed(1), fill: planetColor(p) }));
+    appendLookTexture(bodyG, p, pr, lk);   // 批 12：自定义贴图（材质球）
     appendLookPattern(bodyG, p, pr, lk);
     svg.appendChild(bodyG);
 
@@ -4786,6 +4926,11 @@
     tbRow.appendChild(el('span', '', '显示左上角工具栏（主页 / 选取 V / 手形 H）'));
     uiSec.appendChild(tbRow);
     uiSec.appendChild(el('p', 'drawer-hint', '默认隐藏。按住鼠标中键拖动＝随时平移视图；中键单击＝回到默认视图；Home＝回到默认视图。'));
+    var satRow = rangeField('ui-sat-size', '星球视图 · 子卫星点大小（px）', state.satSize, PV_SAT_MIN, PV_SAT_MAX, 1);
+    var satRange = satRow.querySelector('input');
+    if (satRange) satRange.addEventListener('input', function () { setPvSatSize(satRange.value); });
+    uiSec.appendChild(satRow);
+    uiSec.appendChild(el('p', 'drawer-hint', '只影响进入星球后绕球公转的卫星点（越大越容易点到）；默认 16 px，立即生效并保存在本机浏览器。'));
     body.appendChild(uiSec);
 
     var actions = el('div', 'drawer-actions');
@@ -5141,6 +5286,149 @@
     ringWrap.appendChild(el('span', '', '带行星环'));
     form.appendChild(ringWrap);
 
+    // 批 12：贴图（材质球）—— 72px 材质球预览 + 选择图片 / 清除；上传只传 dataUrl（/api/texture），保存走 /api/edit/planet
+    var texHidden = document.createElement('input');
+    texHidden.type = 'hidden';
+    texHidden.id = 'ed-tex';
+    texHidden.value = (draft.look && draft.look.custom) || '';
+    form.appendChild(texHidden);
+    var texRow = el('div', 'f-row tex-block');
+    texRow.appendChild(el('span', 'f-label', '贴图（材质球）'));
+    var texPick = el('div', 'tex-pick');
+    var texBall = el('div', 'tex-ball');
+    texBall.id = 'ed-tex-ball';
+    texPick.appendChild(texBall);
+    var texActions = el('div', 'tex-pick-actions');
+    var texBtnRow = el('div', 'tex-btn-row');
+    var texFile = document.createElement('input');
+    texFile.type = 'file';
+    texFile.id = 'ed-tex-file';
+    texFile.accept = 'image/png,image/jpeg,image/webp';
+    texFile.hidden = true;
+    var texChoose = el('button', 'mini-btn', '选择图片…');
+    texChoose.type = 'button';
+    texChoose.id = 'ed-tex-choose';
+    var texClear = el('button', 'mini-btn', '清除');
+    texClear.type = 'button';
+    texClear.id = 'ed-tex-clear';
+    texBtnRow.appendChild(texFile);
+    texBtnRow.appendChild(texChoose);
+    texBtnRow.appendChild(texClear);
+    texActions.appendChild(texBtnRow);
+    texActions.appendChild(el('p', 'f-hint', '建议 256×256 以上；上传后自动裁成圆形显示，随星球自转'));
+    texPick.appendChild(texActions);
+    texRow.appendChild(texPick);
+    var texMsg = el('p', 'f-hint tex-msg');
+    texMsg.id = 'ed-tex-msg';
+    texMsg.setAttribute('role', 'status');
+    texMsg.hidden = true;
+    texRow.appendChild(texMsg);
+    form.appendChild(texRow);
+
+    function texSay(text, isErr) {
+      texMsg.textContent = text || '';
+      texMsg.hidden = !text;
+      texMsg.classList.toggle('is-err', !!isErr);
+    }
+    function ballPlanet() {
+      var patEl = document.getElementById('ed-pattern');
+      var glowEl = document.getElementById('ed-glow');
+      return {
+        id: draft.id || 'new',
+        color: /^#[0-9a-fA-F]{6}$/.test(colorInput.value) ? colorInput.value : '#7cc4ff',
+        orbit: draft.orbit || 1,
+        look: {
+          glow: glowEl ? Number(glowEl.value) : 0.3,
+          pattern: patEl ? patEl.value : 'plain',
+          ring: !!ringChk.checked,
+          color2: /^#[0-9a-fA-F]{6}$/.test(color2Input.value) ? color2Input.value : '',
+          custom: texHidden.value
+        }
+      };
+    }
+    function updateBall() { drawTexBall(texBall, ballPlanet()); }
+    colorInput.addEventListener('input', updateBall);
+    color2Input.addEventListener('input', updateBall);
+    patSel.addEventListener('change', updateBall);
+    ringChk.addEventListener('change', updateBall);
+    var texGlowInput = document.getElementById('ed-glow');
+    if (texGlowInput) texGlowInput.addEventListener('input', updateBall);
+    updateBall();
+
+    function texPidOk() {
+      var idEl = document.getElementById('ed-id');
+      return /^[a-z0-9][a-z0-9-]{0,31}$/.test(String((idEl && idEl.value) || '').trim());
+    }
+    texChoose.addEventListener('click', function () {
+      if (!texPidOk()) { texSay('先填好 id（小写字母 / 数字 / 连字符）再上传贴图', true); return; }
+      texFile.value = '';
+      texFile.click();
+    });
+    texFile.addEventListener('change', function () {
+      var file = texFile.files && texFile.files[0];
+      texFile.value = '';
+      if (!file) return;
+      var idEl = document.getElementById('ed-id');
+      var pidNow = String((idEl && idEl.value) || '').trim();
+      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(pidNow)) { texSay('先填好 id（小写字母 / 数字 / 连字符）再上传贴图', true); return; }
+      if (file.type && ['image/png', 'image/jpeg', 'image/webp'].indexOf(file.type) < 0) { texSay('只支持 PNG / JPEG / WebP 图片', true); return; }
+      if (file.size > 2 * 1024 * 1024) { texSay('图片太大了：请选 2MB 以内的 PNG / JPEG / WebP', true); return; }
+      texSay('正在处理图片…', false);
+      texChoose.disabled = true;
+      texClear.disabled = true;
+      var restore = function () { texChoose.disabled = false; texClear.disabled = false; };
+      var reader = new FileReader();
+      reader.onerror = function () { restore(); texSay('读不出这张图片，换一张试试', true); };
+      reader.onload = function () {
+        var img = new Image();
+        img.onerror = function () { restore(); texSay('这张图片解析不了：可能已损坏或不是 PNG / JPEG / WebP', true); };
+        img.onload = function () {
+          var dataUrl = '';
+          try {
+            var w = img.naturalWidth || img.width;
+            var h = img.naturalHeight || img.height;
+            var side = Math.min(w, h);
+            if (!side) throw new Error('empty');
+            var cv = document.createElement('canvas');
+            cv.width = 256;
+            cv.height = 256;
+            var ctx = cv.getContext('2d');
+            if (!ctx) throw new Error('no 2d');
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, 256, 256);
+            dataUrl = cv.toDataURL('image/png');
+          } catch (e) {
+            restore();
+            texSay('图片处理失败，换一张试试', true);
+            return;
+          }
+          postJson('/api/texture', { id: pidNow, dataUrl: dataUrl, new: isNew }, 20000).then(function (data) {
+            restore();
+            if (!data || !data.ok || !data.path) {
+              texSay((data && data.message) || '贴图上传失败', true);
+              return;
+            }
+            texHidden.value = data.path;
+            pvTexImgCache.delete(data.path);   // 同名覆盖：丢掉旧的加载缓存，下次进星球视图重新取图
+            updateBall();
+            texSay('已上传贴图（点「保存修改」后生效）', false);
+          }).catch(function () {
+            restore();
+            texSay('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', true);
+          });
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+    texClear.addEventListener('click', function () {
+      if (!texHidden.value) { texSay('当前没有贴图', false); return; }
+      texHidden.value = '';
+      updateBall();
+      texSay('已清除贴图（点「保存修改」后回到纯色 / 条纹 / 斑点）', false);
+    });
+
     form.appendChild(makeField('备注', (function () {
       var ta = el('textarea', 'input');
       ta.id = 'ed-note';
@@ -5266,12 +5554,17 @@
       color: val('ed-color'),
       path: val('ed-path'),
       entry: entry,
-      look: {
-        glow: Number(val('ed-glow')),
-        pattern: val('ed-pattern') || 'plain',
-        ring: !!document.getElementById('ed-ring').checked,
-        color2: val('ed-color2')
-      },
+      look: (function () {
+        var lk = {
+          glow: Number(val('ed-glow')),
+          pattern: val('ed-pattern') || 'plain',
+          ring: !!document.getElementById('ed-ring').checked,
+          color2: val('ed-color2')
+        };
+        var customTex = val('ed-tex');   // 批 12：上传成功后的贴图相对路径（tex/<id>.png），清空则不写
+        if (customTex) lk.custom = customTex;
+        return lk;
+      })(),
       satellites: state.draftSats.map(function (s) {
         return { id: s.id, name: (s.name || '').trim(), path: (s.path || '').trim(), note: (s.note || '').trim() };
       }),
@@ -5423,7 +5716,7 @@
       if (!btn || btn.disabled) return;
       btn.disabled = true;
       btn.textContent = '刷新中…';
-      refreshStatus().then(function () {
+      refreshStatus(true).then(function () {   // 2026-12-26：手动刷新绕开服务端 30 秒缓存
         btn.disabled = false;
         btn.textContent = '刷新状态';
       });
@@ -5911,7 +6204,12 @@
     pvTipEl = $('pv-tip');
     try { state.kuiperOn = window.localStorage.getItem(KUIPER_KEY) === '1'; } catch (e) { state.kuiperOn = false; }
     try { state.toolbarOn = window.localStorage.getItem(TOOLBAR_KEY) === '1'; } catch (e) { state.toolbarOn = false; }
+    try {
+      var satSaved = parseInt(window.localStorage.getItem(PV_SAT_KEY), 10);
+      if (!isNaN(satSaved)) state.satSize = clamp(satSaved, PV_SAT_MIN, PV_SAT_MAX);
+    } catch (e) { /* 隐私模式忽略 */ }
     if (toolBarEl) toolBarEl.hidden = !state.toolbarOn;
+    applyPvSatSize();
     if (moreVer) moreVer.textContent = VERSION_LABEL;
     document.body.classList.toggle('has-panel', !panelEl.hidden);
 
