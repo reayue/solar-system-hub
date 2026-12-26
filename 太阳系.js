@@ -3,8 +3,8 @@
   'use strict';
 
   var NS = 'http://www.w3.org/2000/svg';
-  var APP_VERSION = '0.1.3';
-  var APP_BUILD = 'Build-261223.8';
+  var APP_VERSION = '0.1.4';
+  var APP_BUILD = 'Build-261225.14';
   var VERSION_LABEL = 'v' + APP_VERSION + ' ' + APP_BUILD;
   var CX = 500;
   var CY = 500;
@@ -33,6 +33,7 @@
   var STAR_PER_CELL = 35;         // 每格星数（约 0.00014 颗/世界坐标平方，与原基视野密度一致）
 
   var fmtClock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  var fmtDateTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
   var state = {
     cfg: null,
@@ -83,17 +84,41 @@
     refreshing: null,
     resizeRaf: 0,
     mode: 'run',
+    remote: false,
+    touchUi: false,
+    zoomTouched: false,
+    pinch: null,
+    touchPoints: new Map(),
+    gateShown: false,
     drawer: null,
     drawerStatusEl: null,
     draftSats: [],
-    entryDraft: {}
+    entryDraft: {},
+    planetView: null,
+    pvClickTimer: 0,
+    pvClickId: null,
+    kuiperTimer: 0,
+    drag: null,          // 批 9：拖拽改轨（编辑模式按住星球拖）
+    dragEndAt: 0,        // 批 9：刚拖完 300ms 内拦 click（不误开抽屉）
+    fx: null,            // 批 9：落位 / 回弹 / 流放飞出 的逐帧位置
+    exileBox: null,      // 批 9：就地流放确认条
+    dropBox: null,       // 批 10：就地「丢入黑洞」确认条
+    bh: { view: false, tab: 'trash' },   // 批 10：黑洞世界（同页全屏视图）
+    bhDock: { shown: false, hideTimer: 0, dustRaf: 0, dustPhase: 0, fast: false, pulseTimer: 0 }
   };
 
   var sky, stage, tip, toastEl, searchEl, rowsEl, metaEl, emptyEl, legendEl, paletteLegendEl, recentEl, panelEl, mainEl, btnList, btnRefresh, chkGravity, chkOnlyLit, machineLabel, currentEl, launcherEl, launcherTextEl;
   var verBannerEl, appVerEl;
-  var zoomRangeEl, zoomValEl, chkKuiper, kuiperLabelEl;
+  var zoomTrackEl, zoomThumbEl, zoomValEl, chkKuiper, kuiperLabelEl, moreKuiperLabel;
+  var moreBtn, morePanelEl, moreGravity, moreKuiper, moreRefresh, moreList, moreNarrow, moreVer;
+  var pvEl, pvGlobeEl, pvCanvas, pvSvgEl, pvNameEl, pvSubEl, pvHintEl, pvNoglEl, pvOpenBtn, pvResetBtn, pvBackBtn, pvSpinBtn;
+  var pvSkyEl, pvGlowEl, pvRingSvg, pvRingBackEl, pvRingFrontEl, pvRingFrontPoly, pvRingBackPoly, pvMobileEl;
+  var pvSatsSvg, pvMarkersEl, pvResEl, pvTipEl;   // 批 11：子卫星轨道 svg / 球面资源点层 / 左下 chips / 星球视图气泡
   var toolBarEl, toolBtns = [];
+  var dragHintEl;
+  var bhDockEl, bhWorldEl, bhListEl, bhBlankEl, bhCountTrash, bhCountExile, bhTabTrash, bhTabExile, bhEmptyBtn, bhBackBtn;
   var drawerEl, drawerTitle, drawerSub, drawerBody, dockEl, dockHint, btnNewPlanet, btnNarrowView;
+  var gateEl, gateForm, gateCodeInput, gateErrEl, gateSubmitEl, remoteBadgeEl;
   var layers = {};
 
   function $(id) { return document.getElementById(id); }
@@ -126,9 +151,10 @@
     return p.tier === 'draft' || !p.entry || !p.entry.type || p.entry.type === 'none';
   }
 
-  /* 批 3：隐藏项只在「中枢设置」里可见，星图 / 列表 / 搜索 / 最近打开全部按可见名单过滤 */
+  /* 批 3：隐藏项只在「中枢设置」里可见，星图 / 列表 / 搜索 / 最近打开全部按可见名单过滤
+     批 9：流放（exile）同样不出现；仍保留在 planets.json 里，可在黑洞世界 › 流放区召回（批 10） */
   function visPlanets() {
-    return state.planets.filter(function (p) { return !p.hidden; });
+    return state.planets.filter(function (p) { return !p.hidden && !p.exile; });
   }
 
   function orbitRadius(o) { return 60 + (Number(o) || 0) * 50; }
@@ -325,6 +351,28 @@
     }
   }
 
+  /* 2026-12-24 批 6：缩放滑块（自定义 pointer 滑块）状态同步 */
+  function zoomTrackFraction(z) {
+    return clamp((z - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN), 0, 1);
+  }
+
+  function syncZoomSlider(z) {
+    var v = Math.round(z * 100);
+    if (zoomValEl) zoomValEl.textContent = v + '%';
+    if (zoomTrackEl) {
+      zoomTrackEl.setAttribute('aria-valuenow', String(v));
+      zoomTrackEl.setAttribute('aria-valuetext', v + '%');
+    }
+    if (zoomThumbEl) zoomThumbEl.style.setProperty('--zt', zoomTrackFraction(z).toFixed(3));
+  }
+
+  function zoomFromSliderY(clientY) {
+    if (!zoomTrackEl) return;
+    var rect = zoomTrackEl.getBoundingClientRect();
+    var t = 1 - (clientY - rect.top) / Math.max(1, rect.height);
+    setZoom(ZOOM_MIN + clamp(t, 0, 1) * (ZOOM_MAX - ZOOM_MIN));
+  }
+
   /* 按当前 zoom / 中心点把 viewBox、字号、热区一起算出来并重绘 */
   function applyView() {
     if (!state.fit) return;
@@ -337,20 +385,23 @@
     var w = Math.max(1, rect.width);
     state.scale = w / vw;
     sky.setAttribute('viewBox', state.vb.x.toFixed(1) + ' ' + state.vb.y.toFixed(1) + ' ' + state.vb.w.toFixed(1) + ' ' + state.vb.h.toFixed(1));
-    state.labelFs = clamp(11 / state.scale, 11, 26);
+    var minFs = state.touchUi ? 13 : 11;
+    state.labelFs = clamp(minFs / state.scale, minFs, 26);
     sky.style.setProperty('--label-fs', state.labelFs.toFixed(1) + 'px');
-    sky.style.setProperty('--sun-fs', clamp(12 / state.scale, 12, 26).toFixed(1) + 'px');
+    var minSunFs = state.touchUi ? 14 : 12;
+    sky.style.setProperty('--sun-fs', clamp(minSunFs / state.scale, minSunFs, 26).toFixed(1) + 'px');
 
-    var hitR = clamp(24 / state.scale, 24, 44);
-    var satHitR = clamp(10 / state.scale, 9, 16);
+    // 触屏：热区按屏幕像素放大（44–48px 量级），方便手指点
+    var hitMin = state.touchUi ? 26 : 24;
+    var hitR = clamp(hitMin / state.scale, hitMin, state.touchUi ? 60 : 44);
+    var satHitR = clamp((state.touchUi ? 14 : 10) / state.scale, state.touchUi ? 12 : 9, state.touchUi ? 22 : 16);
     state.planets.forEach(function (p) {
       var a = state.angles.get(p.id);
       if (!a) return;
       a.hit.setAttribute('r', hitR.toFixed(1));
       a.sats.forEach(function (s) { s.hit.setAttribute('r', satHitR.toFixed(1)); });
     });
-    if (zoomRangeEl) zoomRangeEl.value = String(Math.round(z * 100));
-    if (zoomValEl) zoomValEl.textContent = Math.round(z * 100) + '%';
+    syncZoomSlider(z);
     draw();
   }
 
@@ -363,11 +414,13 @@
   /* 全图 fit：算出 zoom=1 时的基准视野；中心点回到世界中心 */
   function fitViewBox() {
     var rect = stage.getBoundingClientRect();
+    state.stageRect = null;     // 批 10：舞台尺寸变了（抽屉开合 / 窗口缩放 / 手机顶栏折叠）→ 缓存的 rect 作废
     var w = Math.max(1, rect.width);
     var h = Math.max(1, rect.height);
     var ratio = w / h;
     var world = state.worldSpan || 1000;
     state.fit = { w: ratio >= 1 ? world * ratio : world, h: ratio >= 1 ? world : world / ratio };
+    if (!state.zoomTouched) state.view.zoom = baseZoom();
     state.view.cx = CX;
     state.view.cy = CY;
     applyView();
@@ -376,6 +429,7 @@
 
   /* 以指针所在世界坐标为锚缩放（0.5×–2.5×） */
   function setZoom(z, clientX, clientY) {
+    state.zoomTouched = true;
     var rect = sky.getBoundingClientRect();
     if (typeof clientX !== 'number') {
       clientX = rect.left + rect.width / 2;
@@ -396,18 +450,25 @@
   }
 
   function resetView() {
-    state.view.zoom = 1;
+    state.zoomTouched = false;
+    state.view.zoom = baseZoom();
     state.view.cx = CX;
     state.view.cy = CY;
     applyView();
     scheduleStars();
   }
 
+  /* 窄屏默认放大一点（≤620px 用 1.5×）：星球热区与标签才够手指点 */
+  function baseZoom() {
+    var rect = stage.getBoundingClientRect();
+    return rect.width && rect.width <= 620 ? 1.5 : 1;
+  }
+
   /* ---------- 2026-12-23 增补：视图工具（选取 V / 手形 H）+ 中键拖动平移 ---------- */
 
   /* 工具栏、缩放刻度等界面控件上的指针事件不当作画布操作 */
   function isChromeTarget(ev) {
-    return !!(ev.target && ev.target.closest && ev.target.closest('.zoom-ctl, .tool-bar'));
+    return !!(ev.target && ev.target.closest && ev.target.closest('.zoom-ctl, .tool-bar, .bh-dock'));
   }
 
   function setTool(t, silent) {
@@ -417,6 +478,7 @@
     if (stage) {
       stage.classList.toggle('tool-hand', t === 'hand');
     }
+    if (pvEl) pvEl.classList.toggle('tool-hand', t === 'hand');
     toolBtns.forEach(function (b) {
       var on = b.getAttribute('data-tool') === t;
       b.classList.toggle('is-active', on);
@@ -433,8 +495,75 @@
     try { window.localStorage.setItem(TOOLBAR_KEY, state.toolbarOn ? '1' : '0'); } catch (e) { /* 隐私模式忽略 */ }
   }
 
+  /* ---------- 2026-12-24 增补：手机触屏手势（双指缩放 / 单指平移 / 轻点仍算点击） ---------- */
+
+  function touchDist(a, b) {
+    var dx = a.x - b.x;
+    var dy = a.y - b.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function touchMid(a, b) {
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  }
+
+  function touchValues() {
+    var pts = [];
+    state.touchPoints.forEach(function (p) { pts.push(p); });
+    return pts;
+  }
+
+  function onTouchDown(ev) {
+    state.touchPoints.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    var pts = touchValues();
+    if (pts.length >= 2) {
+      // 第二根手指落下：进入双指缩放，放弃单指平移
+      if (state.pan) {
+        try { stage.releasePointerCapture(state.pan.id); } catch (e) { /* 忽略 */ }
+      }
+      state.pan = null;
+      stage.classList.remove('is-panning');
+      state.pinch = { d: touchDist(pts[0], pts[1]), mid: touchMid(pts[0], pts[1]) };
+      hideTip();
+      try { stage.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+      return;
+    }
+    if (pts.length === 1) {
+      // 单指先当「可能的拖动」：不 preventDefault、不抢捕获，轻点仍要能点到星球
+      state.pan = {
+        id: ev.pointerId, button: 0, touch: true,
+        startX: ev.clientX, startY: ev.clientY,
+        lastX: ev.clientX, lastY: ev.clientY,
+        moved: false
+      };
+      state.panMoved = false;
+    }
+  }
+
+  function onTouchPinchMove() {
+    var pinch = state.pinch;
+    if (!pinch) return;
+    var pts = touchValues();
+    if (pts.length < 2) return;
+    var d = touchDist(pts[0], pts[1]);
+    var mid = touchMid(pts[0], pts[1]);
+    if (pinch.d > 0 && d > 0) {
+      setZoom(state.view.zoom * (d / pinch.d), mid.x, mid.y);
+    }
+    var rect = stage.getBoundingClientRect();
+    var kx = state.vb.w / Math.max(1, rect.width);
+    var ky = state.vb.h / Math.max(1, rect.height);
+    state.view.cx -= (mid.x - pinch.mid.x) * kx;
+    state.view.cy -= (mid.y - pinch.mid.y) * ky;
+    pinch.d = d;
+    pinch.mid = mid;
+    applyView();
+    scheduleStars();
+  }
+
   function onStagePointerDown(ev) {
     if (isChromeTarget(ev)) return;
+    if (ev.pointerType === 'touch') { onTouchDown(ev); return; }
     var middle = ev.button === 1;
     var handLeft = ev.button === 0 && state.tool === 'hand';
     if (!middle && !handLeft) return;
@@ -452,11 +581,24 @@
   }
 
   function onStagePanMove(ev) {
+    if (ev.pointerType === 'touch') {
+      if (state.touchPoints.has(ev.pointerId)) {
+        state.touchPoints.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      }
+      if (state.pinch) { onTouchPinchMove(); return; }
+    }
     var pan = state.pan;
     if (!pan || ev.pointerId !== pan.id) return;
     var dx = ev.clientX - pan.lastX;
     var dy = ev.clientY - pan.lastY;
-    if (!pan.moved && Math.abs(ev.clientX - pan.startX) + Math.abs(ev.clientY - pan.startY) > 4) pan.moved = true;
+    var threshold = pan.touch ? 10 : 4;
+    if (!pan.moved && Math.abs(ev.clientX - pan.startX) + Math.abs(ev.clientY - pan.startY) > threshold) {
+      pan.moved = true;
+      if (pan.touch) {
+        stage.classList.add('is-panning');
+        try { stage.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+      }
+    }
     pan.lastX = ev.clientX;
     pan.lastY = ev.clientY;
     if (!pan.moved) return;
@@ -471,6 +613,19 @@
   }
 
   function onStagePanEnd(ev) {
+    if (ev.pointerType === 'touch') {
+      state.touchPoints.delete(ev.pointerId);
+      if (state.pinch) {
+        if (state.touchPoints.size < 2) {
+          state.pinch = null;
+          state.pan = null;
+          stage.classList.remove('is-panning');
+          try { stage.releasePointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+          state.panEndAt = Date.now();
+        }
+        return;
+      }
+    }
     var pan = state.pan;
     if (!pan || ev.pointerId !== pan.id) return;
     state.pan = null;
@@ -479,10 +634,11 @@
     if (pan.moved) state.panEndAt = Date.now();
   }
 
-  /* 手形工具下，点击星图不应触发星球打开（捕获阶段拦下） */
+  /* 手形工具下，点击星图不应触发星球打开（捕获阶段拦下）；批 9：刚拖完的 click 也拦（别误开抽屉） */
   function onStageClickCapture(ev) {
     if (isChromeTarget(ev)) return;
-    if (Date.now() - state.panEndAt < 300) {
+    if (ev.target && ev.target.closest && ev.target.closest('.stage-confirm')) return;   // 流放确认条按钮照常可点
+    if (Date.now() - state.panEndAt < 300 || Date.now() - state.dragEndAt < 300) {
       ev.stopPropagation(); ev.preventDefault();
       return;
     }
@@ -494,6 +650,1092 @@
     if (state.tool !== 'select' || Date.now() - state.panEndAt < 300) {
       ev.stopPropagation(); ev.preventDefault();
     }
+  }
+
+  /* ---------- 2026-12-25 批 9：拖拽改轨（同级变序插入）+ 流放太阳系之外 ---------- */
+
+  var DRAG_THRESHOLD = 5;     // 鼠标移动超过 5px 才算拖（小于它仍是点击开抽屉）
+  var DRAG_OUT_PAD = 12;      // 带外判定：指针世界半径 R ≥ kin − 12
+  var ORBIT_TWEEN_MS = 300;   // 落位 / 补位动画时长
+
+  /* cubic-bezier(0.22, 1, 0.36, 1) 的 JS 版（与 CSS 落位曲线同款） */
+  var dragEase = (function () {
+    var x1 = 0.22, y1 = 1, x2 = 0.36, y2 = 1;
+    return function (t) {
+      if (t <= 0) return 0;
+      if (t >= 1) return 1;
+      var lo = 0, hi = 1, mid = 0.5, bx = 0;
+      for (var i = 0; i < 22; i++) {
+        mid = (lo + hi) / 2;
+        bx = ((1 - 3 * x2 + 3 * x1) * mid + (3 * x2 - 6 * x1)) * mid * mid + 3 * x1 * mid;
+        if (bx < t) lo = mid; else hi = mid;
+      }
+      var m = (lo + hi) / 2;
+      return ((1 - 3 * y2 + 3 * y1) * m + (3 * y2 - 6 * y1)) * m * m + 3 * y1 * m;
+    };
+  })();
+
+  function clientToWorld(clientX, clientY) {
+    if (sky && sky.getScreenCTM && sky.createSVGPoint) {
+      try {
+        var ctm = sky.getScreenCTM();
+        if (ctm) {
+          var pt = sky.createSVGPoint();
+          pt.x = clientX;
+          pt.y = clientY;
+          var w = pt.matrixTransform(ctm.inverse());
+          if (isFinite(w.x) && isFinite(w.y)) return { x: w.x, y: w.y };
+        }
+      } catch (e) { /* 回退到 viewBox 换算 */ }
+    }
+    var rect = stage.getBoundingClientRect();
+    return {
+      x: state.vb.x + (clientX - rect.left) / Math.max(1, rect.width) * state.vb.w,
+      y: state.vb.y + (clientY - rect.top) / Math.max(1, rect.height) * state.vb.h
+    };
+  }
+
+  /* 能拖：编辑模式 + 选取工具 + 主轨道 + 未锁定（手机只读 / 触屏 / 预览运行 / 手形工具都不参与） */
+  function planetDragAllowed(p) {
+    return !!(p && state.mode === 'edit' && state.tool === 'select' && !state.remote && !state.touchUi
+      && !state.planetView && !isKuiper(p) && !p.hidden && !p.exile && !p.locked);
+  }
+
+  /* 同段（tier）主轨槽位：按 orbit 升序；idx 就是该段第几轨（0 起） */
+  function dragSlotsOf(tier) {
+    var list = visPlanets().filter(function (q) { return !isKuiper(q) && q.tier === tier; })
+      .slice().sort(function (a, b) { return (Number(a.orbit) || 0) - (Number(b.orbit) || 0); });
+    return list.map(function (q, idx) {
+      return {
+        idx: idx,
+        id: q.id,
+        name: q.name,
+        orbit: Number(q.orbit) || 0,
+        r: state.orbitR.get(q.id) || orbitRadius(q.orbit),
+        orbitEl: state.orbits.get(q.id) || null
+      };
+    });
+  }
+
+  /* 锁定 = 固定轨道、不参与重排：同段里有锁定星球时这一段不许拖 */
+  function dragTierLocked(tier) {
+    return visPlanets().some(function (q) { return !isKuiper(q) && q.tier === tier && q.locked; });
+  }
+
+  function dragSetDropHighlight(slot) {
+    var drag = state.drag;
+    if (!drag) return;
+    if (drag.hlEl && (!slot || slot.orbitEl !== drag.hlEl)) {
+      drag.hlEl.classList.remove('is-drop');
+      drag.hlEl = null;
+    }
+    if (slot && slot.orbitEl && drag.hlEl !== slot.orbitEl) {
+      slot.orbitEl.classList.add('is-drop');
+      drag.hlEl = slot.orbitEl;
+    }
+  }
+
+  function showDragHint(ev, text, out) {
+    if (!dragHintEl) return;
+    dragHintEl.textContent = text;
+    dragHintEl.classList.toggle('is-out', !!out);
+    var rect = (state.drag && state.drag.rect) ? state.drag.rect : stage.getBoundingClientRect();
+    dragHintEl.style.left = (ev.clientX - rect.left) + 'px';
+    dragHintEl.style.top = (ev.clientY - rect.top) + 'px';
+    // 批 10：指针贴近舞台底部时提示条翻到上方（否则被 .stage 的 overflow:hidden 裁掉）
+    dragHintEl.classList.toggle('is-up', (ev.clientY - rect.top) > rect.height - 64);
+    dragHintEl.hidden = false;
+  }
+
+  function hideDragHint() {
+    if (dragHintEl) dragHintEl.hidden = true;
+  }
+
+  function onPlanetDragDown(ev, pid) {
+    if (state.drag) return;
+    if (ev.pointerType === 'touch' || ev.button !== 0) return;
+    if (ev.target && ev.target.closest && ev.target.closest('.sat-node')) return;   // 点在卫星上不拖星球
+    var p = state.byId.get(pid);
+    if (!planetDragAllowed(p)) return;
+    state.drag = {
+      id: pid, pointerId: ev.pointerId,
+      startX: ev.clientX, startY: ev.clientY,
+      lastClientX: ev.clientX, lastClientY: ev.clientY,
+      x: 0, y: 0, sx: 0, sy: 0,
+      active: false, tier: p.tier, ownIdx: -1,
+      slots: null, slot: null, out: false, overBH: false,
+      layer: null, ghostEl: null, boundaryEl: null, hlEl: null
+    };
+  }
+
+  function dragStart(ev, drag) {
+    if (dragTierLocked(drag.tier)) {
+      toast('同段里有锁定星球：先在中枢设置里解锁再调整轨道', 3200);
+      return false;
+    }
+    var a = state.angles.get(drag.id);
+    if (!a) return false;
+    if (state.fx && state.fx.id === drag.id) cancelFx();
+    drag.slots = dragSlotsOf(drag.tier);
+    drag.ownIdx = -1;
+    drag.slots.forEach(function (sl, i) { if (sl.id === drag.id) drag.ownIdx = i; });
+    if (drag.ownIdx < 0) return false;
+    drag.active = true;
+    drag.rect = stageRectCached();   // 拖动期间提示条定位复用这一份（不在每次 pointermove 里再量）
+    drag.sx = CX + a.R * Math.cos(a.theta);
+    drag.sy = CY + a.R * Math.sin(a.theta);
+    var w = clientToWorld(ev.clientX, ev.clientY);
+    drag.x = w.x;
+    drag.y = w.y;
+    try { stage.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+    stage.classList.add('is-dragging');
+    sky.classList.add('drag-orbits');
+    a.group.classList.add('is-dragging');
+    if (layers.planets && a.group.parentNode === layers.planets) layers.planets.appendChild(a.group);   // 抬到最上层
+    hideTip();
+    var band = state.kuiperBand || { in: KUIPER_IN, out: KUIPER_OUT };
+    drag.layer = svgEl('g', { 'class': 'drag-layer', 'aria-hidden': 'true' });
+    drag.boundaryEl = svgEl('circle', { 'class': 'drag-boundary', cx: CX, cy: CY, r: band.in.toFixed(1) });
+    drag.ghostEl = svgEl('circle', { 'class': 'drag-ghost', cx: CX, cy: CY, r: 0 });
+    drag.layer.appendChild(drag.boundaryEl);
+    drag.layer.appendChild(drag.ghostEl);
+    sky.appendChild(drag.layer);
+    return true;
+  }
+
+  function updateDragHover(ev) {
+    var drag = state.drag;
+    if (!drag || !drag.ghostEl) return;
+    var p = state.byId.get(drag.id);
+    var band = state.kuiperBand || { in: KUIPER_IN, out: KUIPER_OUT };
+    var R = Math.sqrt(Math.pow(drag.x - CX, 2) + Math.pow(drag.y - CY, 2));
+    // 批 10：先看黑洞命中区（拖到底部 120px 内 → 入口提前滑入；落进命中区 → 张开态 + 「松手 → 丢入黑洞」）
+    var sRect = stageRectCached();
+    if (drag.lastClientY >= sRect.bottom - BH_DRAG_ZONE) bhDockShow();
+    if (bhDockHit(drag.lastClientX, drag.lastClientY)) {
+      drag.out = false;
+      drag.overBH = true;
+      drag.slot = null;
+      dragSetDropHighlight(null);
+      drag.boundaryEl.classList.remove('is-out');
+      drag.ghostEl.setAttribute('r', '0');
+      bhDockSetOpen(true);
+      showDragHint(ev, '松手 → 丢入黑洞', false);
+      return;
+    }
+    if (drag.overBH) { drag.overBH = false; bhDockSetOpen(false); }
+    if (R >= band.in - DRAG_OUT_PAD) {
+      drag.out = true;
+      drag.slot = null;
+      dragSetDropHighlight(null);
+      drag.boundaryEl.classList.add('is-out');
+      drag.ghostEl.setAttribute('r', '0');
+      showDragHint(ev, '松手 → 流放太阳系之外', true);
+      return;
+    }
+    drag.out = false;
+    drag.boundaryEl.classList.remove('is-out');
+    var best = null;
+    var bestD = Infinity;
+    drag.slots.forEach(function (sl) {
+      var d = Math.abs(R - sl.r);
+      if (d < bestD) { bestD = d; best = sl; }
+    });
+    drag.slot = best;
+    dragSetDropHighlight(best);
+    if (!best) {
+      drag.ghostEl.setAttribute('r', '0');
+      hideDragHint();
+      return;
+    }
+    var ang = Math.atan2(drag.y - CY, drag.x - CX);
+    drag.ghostEl.setAttribute('r', planetRadius(p).toFixed(1));
+    drag.ghostEl.setAttribute('cx', (CX + best.r * Math.cos(ang)).toFixed(1));
+    drag.ghostEl.setAttribute('cy', (CY + best.r * Math.sin(ang)).toFixed(1));
+    showDragHint(ev, best.idx === drag.ownIdx ? '松手 → 留在原位' : '松手 → 第 ' + (best.idx + 1) + ' 轨', false);
+  }
+
+  function onPlanetDragMove(ev) {
+    var drag = state.drag;
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    if (!drag.active) {
+      var dx = ev.clientX - drag.startX;
+      var dy = ev.clientY - drag.startY;
+      if (Math.sqrt(dx * dx + dy * dy) <= DRAG_THRESHOLD) return;
+      if (!dragStart(ev, drag)) { state.drag = null; state.dragEndAt = Date.now(); return; }
+    }
+    if (ev.cancelable) ev.preventDefault();
+    drag.lastClientX = ev.clientX;
+    drag.lastClientY = ev.clientY;
+    var w = clientToWorld(ev.clientX, ev.clientY);
+    drag.x = w.x;
+    drag.y = w.y;
+    updateDragHover(ev);
+  }
+
+  function endDragVisual(drag) {
+    stage.classList.remove('is-dragging');
+    sky.classList.remove('drag-orbits');
+    bhDockSetOpen(false);
+    var a = state.angles.get(drag.id);
+    if (a) a.group.classList.remove('is-dragging');
+    if (drag.hlEl) { drag.hlEl.classList.remove('is-drop'); drag.hlEl = null; }
+    if (drag.layer && drag.layer.parentNode) drag.layer.parentNode.removeChild(drag.layer);
+    hideDragHint();
+    try { stage.releasePointerCapture(drag.pointerId); } catch (e) { /* 忽略 */ }
+  }
+
+  function onPlanetDragEnd(ev, cancelled) {
+    var drag = state.drag;
+    if (!drag || (ev && ev.pointerId !== drag.pointerId)) return;
+    if (!drag.active) { state.drag = null; return; }
+    if (!cancelled && ev && typeof ev.clientX === 'number') {
+      drag.lastClientX = ev.clientX;
+      drag.lastClientY = ev.clientY;
+      var w = clientToWorld(ev.clientX, ev.clientY);
+      drag.x = w.x;
+      drag.y = w.y;
+      updateDragHover(ev);
+    }
+    endDragVisual(drag);
+    state.drag = null;
+    state.dragEndAt = Date.now();
+    if (cancelled) { reboundPlanet(drag, 250); return; }
+    if (drag.overBH) { reboundPlanet(drag, 250); openDropConfirm(drag); return; }   // 批 10：丢入黑洞 → 就地确认条
+    var band = state.kuiperBand || { in: KUIPER_IN, out: KUIPER_OUT };
+    var R = Math.sqrt(Math.pow(drag.x - CX, 2) + Math.pow(drag.y - CY, 2));
+    if (R >= band.in - DRAG_OUT_PAD) {          // 带外松手 → 回弹 + 就地确认条
+      reboundPlanet(drag, 250);
+      openExileConfirm(drag);
+      return;
+    }
+    if (!drag.slot || drag.slot.idx === drag.ownIdx) { reboundPlanet(drag, 250); return; }   // 原位：回弹不写盘
+    landPlanet(drag);
+  }
+
+  function cancelPlanetDrag() {
+    var drag = state.drag;
+    if (!drag || !drag.active) return;
+    endDragVisual(drag);
+    state.drag = null;
+    state.dragEndAt = Date.now();
+    reboundPlanet(drag, 250);
+  }
+
+  /* ---------- 落位动画 / 轨道补位动画 / 逐帧位置 ---------- */
+
+  function cancelFx() {
+    if (!state.fx) return;
+    var fx = state.fx;
+    if (fx.raf) cancelAnimationFrame(fx.raf);
+    state.fx = null;
+    var a = state.angles.get(fx.id);
+    if (a) a.group.style.opacity = '';
+  }
+
+  function finishFx(fx) {
+    if (state.fx === fx) state.fx = null;
+    var a = state.angles.get(fx.id);
+    if (a) a.group.style.opacity = '';
+    if (fx.done) fx.done();
+    draw();
+  }
+
+  /* 单颗星的位置动画：x0,y0 → x1,y1（落位 / 回弹 / 流放飞出）；fade = 途中淡出 */
+  function startFx(opts) {
+    cancelFx();
+    var fx = { id: opts.id, x: opts.x0, y: opts.y0, opacity: 1, done: opts.done || null };
+    state.fx = fx;
+    if (!(opts.dur > 0) || state.reduced) {
+      fx.x = opts.x1;
+      fx.y = opts.y1;
+      fx.opacity = opts.fade ? 0 : 1;
+      finishFx(fx);
+      return;
+    }
+    var t0 = performance.now();
+    function step(now) {
+      if (state.fx !== fx) return;
+      var k = clamp((now - t0) / opts.dur, 0, 1);
+      var e = dragEase(k);
+      fx.x = opts.x0 + (opts.x1 - opts.x0) * e;
+      fx.y = opts.y0 + (opts.y1 - opts.y0) * e;
+      if (opts.fade) fx.opacity = 1 - e;
+      if (k >= 1) { finishFx(fx); return; }
+      fx.raf = requestAnimationFrame(step);
+    }
+    fx.raf = requestAnimationFrame(step);
+  }
+
+  function reboundPlanet(drag, dur) {
+    var a = state.angles.get(drag.id);
+    if (!a) return;
+    startFx({
+      id: drag.id, dur: dur || 250,
+      x0: drag.x, y0: drag.y,
+      x1: CX + a.R * Math.cos(a.theta), y1: CY + a.R * Math.sin(a.theta)
+    });
+  }
+
+  var orbitTweenSeq = 0;
+
+  /* 多颗星半径补位：targets [{ id, fromR, toR }]，同时把轨道环 r 跟着改 */
+  function tweenOrbitLayout(targets, dur, done) {
+    var seq = ++orbitTweenSeq;
+    var items = (targets || []).filter(function (t) { return Math.abs(t.toR - t.fromR) > 0.05; });
+    function apply(p) {
+      items.forEach(function (t) {
+        var a = state.angles.get(t.id);
+        if (!a) return;
+        a.R = t.fromR + (t.toR - t.fromR) * p;
+        if (a.orbit) a.orbit.setAttribute('r', a.R.toFixed(1));
+      });
+    }
+    function finish() {
+      if (seq !== orbitTweenSeq) return;
+      items.forEach(function (t) {
+        var a = state.angles.get(t.id);
+        if (!a) return;
+        a.R = t.toR;
+        if (a.orbit) a.orbit.setAttribute('r', t.toR.toFixed(1));
+      });
+      if (done) done();
+      draw();
+    }
+    if (!items.length || !(dur > 0) || state.reduced) { apply(1); finish(); return; }
+    var t0 = performance.now();
+    function step(now) {
+      if (seq !== orbitTweenSeq) return;
+      var k = clamp((now - t0) / dur, 0, 1);
+      apply(dragEase(k));
+      if (k < 1) requestAnimationFrame(step); else finish();
+    }
+    requestAnimationFrame(step);
+  }
+
+  function syncOrbitSpeeds() {
+    state.planets.forEach(function (q) {
+      var qa = state.angles.get(q.id);
+      if (!qa || qa.kuiper) return;
+      qa.w = 0.16 / Math.pow(Number(q.orbit) || 1, 1.35);
+    });
+  }
+
+  /* ---------- 同级变序：落盘 + 乐观动画 + 撤销 ---------- */
+
+  /* 把 tier 段内原有 orbit 值按升序重新一一分配给 newIds 的顺序（半径集合不变，只是换了主人） */
+  function performReorder(tier, newIds, opts) {
+    opts = opts || {};
+    var slots = dragSlotsOf(tier);
+    var curIds = slots.map(function (sl) { return sl.id; });
+    if (!newIds || newIds.length !== curIds.length) return;
+    var oldOrbits = {};
+    state.planets.forEach(function (q) { oldOrbits[q.id] = q.orbit; });
+    var beforeR = new Map();
+    state.angles.forEach(function (a, id) { beforeR.set(id, a.R); });
+    var vals = slots.map(function (sl) { return Number(sl.orbit) || 0; }).slice().sort(function (x, y) { return x - y; });
+    newIds.forEach(function (id, i) {
+      var q = state.byId.get(id);
+      if (q) q.orbit = vals[i];
+    });
+    computeOrbitLayout();
+    var targets = [];
+    beforeR.forEach(function (r, id) {
+      targets.push({ id: id, fromR: r, toR: state.orbitR.get(id) || r });
+    });
+    var dur = opts.dur == null ? ORBIT_TWEEN_MS : opts.dur;
+    tweenOrbitLayout(targets, dur, syncOrbitSpeeds);
+    if (opts.fxFrom) {
+      var qa = state.angles.get(opts.fxFrom.id);
+      if (qa) {
+        var toR = state.orbitR.get(opts.fxFrom.id) || qa.R;
+        startFx({
+          id: opts.fxFrom.id, dur: dur,
+          x0: opts.fxFrom.x, y0: opts.fxFrom.y,
+          x1: CX + toR * Math.cos(qa.theta), y1: CY + toR * Math.sin(qa.theta)
+        });
+      }
+    }
+    function revert() {
+      cancelFx();
+      state.planets.forEach(function (q) { q.orbit = oldOrbits[q.id]; });
+      computeOrbitLayout();
+      var back = [];
+      beforeR.forEach(function (r, id) {
+        var a = state.angles.get(id);
+        if (!a) return;
+        back.push({ id: id, fromR: a.R, toR: r });
+      });
+      tweenOrbitLayout(back, dur, syncOrbitSpeeds);
+      toast('调整轨道失败：已恢复原顺序', 4200);
+    }
+    postJson('/api/edit/reorder', { tier: tier, ids: newIds }, 10000).then(function (data) {
+      setLauncherOnline(true);
+      if (!data || !data.ok) { revert(); return; }
+      if (state.cfg && data.config && data.config.schema) state.cfg.schema = data.config.schema;
+      var msg = opts.toastText;
+      if (!msg && opts.planetId) {
+        var q = state.byId.get(opts.planetId);
+        var no = state.orbitOrder && state.orbitOrder.has(opts.planetId) ? state.orbitOrder.get(opts.planetId) + 1 : 0;
+        if (q) msg = '已把「' + q.name + '」移到第 ' + no + ' 轨';
+      }
+      if (msg) {
+        toast(msg, 8000, opts.noUndo ? null : { label: '撤销', fn: function () {
+          performReorder(tier, curIds, { toastText: '已撤销，恢复原来的轨道顺序', noUndo: true });
+        } });
+      }
+    }).catch(function () {
+      setLauncherOnline(false);
+      revert();
+    });
+  }
+
+  function landPlanet(drag) {
+    var slots = drag.slots;
+    var curIds = slots.map(function (sl) { return sl.id; });
+    var rest = curIds.filter(function (id) { return id !== drag.id; });
+    var k = clamp(drag.slot.idx, 0, rest.length);
+    var newIds = rest.slice(0, k).concat([drag.id], rest.slice(k));
+    if (newIds.join(',') === curIds.join(',')) { reboundPlanet(drag, 250); return; }
+    performReorder(drag.tier, newIds, {
+      planetId: drag.id,
+      fxFrom: { id: drag.id, x: drag.x, y: drag.y }
+    });
+  }
+
+  /* ---------- 流放确认条（就地，不做全屏遮罩）+ 流放 ---------- */
+
+  function closeExileConfirm() {
+    if (state.exileBox && state.exileBox.el && state.exileBox.el.parentNode) {
+      state.exileBox.el.parentNode.removeChild(state.exileBox.el);
+    }
+    state.exileBox = null;
+  }
+
+  function openExileConfirm(drag) {
+    closeExileConfirm();
+    var p = state.byId.get(drag.id);
+    if (!p) return;
+    var box = el('div', 'confirm-box stage-confirm');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', '确认流放 ' + p.name);
+    box.appendChild(el('p', 'confirm-text', '「' + p.name + '」流放到太阳系之外？'));
+    box.appendChild(el('p', 'confirm-sub', '流放后：不再出现在星图、列表、搜索和最近打开里；可在 黑洞世界 › 流放区 召回。'));
+    var okBtn = el('button', 'mini-btn mini-danger', '流放');
+    okBtn.type = 'button';
+    okBtn.addEventListener('click', function () {
+      okBtn.disabled = true;
+      exilePlanet(p.id, okBtn);
+    });
+    var cancelBtn = el('button', 'mini-btn', '取消');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', function () { closeExileConfirm(); });
+    box.appendChild(okBtn);
+    box.appendChild(cancelBtn);
+    stage.appendChild(box);
+    var rect = stage.getBoundingClientRect();
+    box.style.left = '0px';
+    box.style.top = '0px';
+    var bw = box.offsetWidth;
+    var bh = box.offsetHeight;
+    var left = clamp((drag.lastClientX || 0) - rect.left + 14, 8, Math.max(8, rect.width - bw - 8));
+    var top = clamp((drag.lastClientY || 0) - rect.top + 14, 8, Math.max(8, rect.height - bh - 8));
+    box.style.left = left + 'px';
+    box.style.top = top + 'px';
+    state.exileBox = { el: box, id: p.id };
+  }
+
+  function exilePlanet(id, okBtn) {
+    var p = state.byId.get(id);
+    if (!p) return;
+    postJson('/api/edit/exile', { id: id, on: true }, 10000).then(function (data) {
+      setLauncherOnline(true);
+      if (!data || !data.ok) {
+        if (okBtn) okBtn.disabled = false;
+        toast((data && data.message) || '流放失败', 4200);
+        return;
+      }
+      closeExileConfirm();
+      var a = state.angles.get(id);
+      var ang = a ? a.theta : 0;
+      var rNow = a ? a.R : 300;
+      var cur = state.fx && state.fx.id === id ? state.fx : null;
+      var x0 = cur ? cur.x : CX + rNow * Math.cos(ang);
+      var y0 = cur ? cur.y : CY + rNow * Math.sin(ang);
+      startFx({
+        id: id, dur: 400, x0: x0, y0: y0,
+        x1: CX + (rNow + 260) * Math.cos(ang), y1: CY + (rNow + 260) * Math.sin(ang),
+        fade: true,
+        done: function () {
+          if (state.drawer && state.drawer.planetId === id) closeDrawer();
+          if (state.selected === id) { state.selected = null; if (currentEl) currentEl.hidden = true; }
+          applyConfig(data.config);
+          if (state.drawer && state.drawer.type === 'settings') renderSettings();
+          toast('已流放「' + p.name + '」· 在黑洞世界 › 流放区可召回', 5200);
+        }
+      });
+    }).catch(function () {
+      if (okBtn) okBtn.disabled = false;
+      setLauncherOnline(false);
+      toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
+    });
+  }
+
+  /* ---------- 2026-12-25 批 10：黑洞入口（左下角）+ 丢入黑洞 + 黑洞世界（回收站 / 流放区） ---------- */
+
+  var BH_HOT_ZONE = 72;       // 指针进入 .stage 最下 72px → 黑洞滑入
+  var BH_DRAG_ZONE = 120;     // 拖拽中指针进入最下 120px → 提前滑入
+  var BH_DUST_SPEC = [
+    { a: 0.0, r: 0.95 }, { a: 1.3, r: 1.02 }, { a: 2.5, r: 0.82 }, { a: 3.7, r: 0.98 }, { a: 5.0, r: 0.78 }
+  ];
+
+  /* 手机只读 / 触屏（没有 hover）→ 整个入口不出现 */
+  function bhAvailable() {
+    return !!(bhDockEl && !state.remote && !state.touchUi && !state.planetView);
+  }
+
+  function bhApplyAvailability() {
+    if (!bhDockEl) return;
+    if (bhAvailable()) bhDockEl.removeAttribute('hidden');
+    else { bhDockHide(); bhDockEl.setAttribute('hidden', ''); }
+  }
+
+  function bhDockShow() {
+    var d = state.bhDock;
+    if (!bhAvailable() || state.bh.view) return;
+    if (d.hideTimer) { clearTimeout(d.hideTimer); d.hideTimer = 0; }
+    if (d.shown) return;
+    d.shown = true;
+    d.rect = null;
+    clearTimeout(d.rectTimer);
+    d.rectTimer = setTimeout(function () { d.rect = null; }, 240);   // 滑入动画 180ms 后 rect 才稳定 → 再量一次
+    bhDockEl.classList.add('is-on');
+    document.body.classList.add('bh-dock-open');
+    bhDustStart();
+  }
+
+  function bhDockHide() {
+    var d = state.bhDock;
+    if (d.hideTimer) { clearTimeout(d.hideTimer); d.hideTimer = 0; }
+    if (!d.shown) return;
+    d.shown = false;
+    d.rect = null;
+    if (bhDockEl) bhDockEl.classList.remove('is-on', 'is-open', 'is-pulse');
+    document.body.classList.remove('bh-dock-open');
+    bhDustStop();
+  }
+
+  function bhDockHideSoon() {
+    var d = state.bhDock;
+    if (!d.shown || d.hideTimer) return;
+    d.hideTimer = setTimeout(function () {
+      d.hideTimer = 0;
+      if (state.drag && state.drag.active) return;                 // 还在拖 → 先留着
+      if (bhDockEl && bhDockEl.matches && bhDockEl.matches(':hover')) return;
+      bhDockHide();
+    }, 900);
+  }
+
+  /* 批 10：舞台 rect 缓存（pointermove 里不反复量布局；尺寸变化时 fitViewBox 会清掉缓存） */
+  function stageRectCached() {
+    if (!state.stageRect && stage) state.stageRect = stage.getBoundingClientRect();
+    return state.stageRect;
+  }
+
+  /* 指针在 stage 最下 72px 热区里 → 滑入；离开 → 900ms 后滑出 */
+  function bhDockHotCheck(cx, cy) {
+    if (!bhAvailable() || state.bh.view || !stage) return;
+    var r = stageRectCached();
+    if (cy >= r.bottom - BH_HOT_ZONE) bhDockShow();
+    else bhDockHideSoon();
+  }
+
+  /* 黑洞命中区：黑洞元素外扩 20px；或 stage 底部 72px 内且 x 在左 200px 内 */
+  function bhDockHit(cx, cy) {
+    if (!bhDockEl || !stage) return false;
+    var d = state.bhDock.rect || (state.bhDock.rect = bhDockEl.getBoundingClientRect());
+    if (cx >= d.left - 20 && cx <= d.right + 20 && cy >= d.top - 20 && cy <= d.bottom + 20) return true;
+    var s = stageRectCached();
+    return cy >= s.bottom - 72 && cx <= s.left + 200;
+  }
+
+  /* 「张开」态：吸积盘放大 1.1、描边变亮（CSS）+ 尘粒加速（JS） */
+  function bhDockSetOpen(on) {
+    if (!bhDockEl) return;
+    state.bhDock.fast = !!on;
+    bhDockEl.classList.toggle('is-open', !!on);
+  }
+
+  /* 尘粒沿吸积盘椭圆转圈（约 6s 一圈；张开态 3 倍速；降动效时不转） */
+  function bhDustStart() {
+    var d = state.bhDock;
+    if (d.dustRaf || state.reduced || !bhDockEl) return;
+    var dots = bhDockEl.querySelectorAll('.bh-dust-dot');
+    if (!dots.length) return;
+    var last = performance.now();
+    function step(now) {
+      if (!d.shown) { d.dustRaf = 0; return; }
+      var dt = Math.min(64, now - last);
+      last = now;
+      d.dustPhase += (dt / 6000) * Math.PI * 2 * (d.fast ? 3 : 1);
+      Array.prototype.forEach.call(dots, function (dot, i) {
+        var sp = BH_DUST_SPEC[i % BH_DUST_SPEC.length];
+        var ang = d.dustPhase + sp.a;
+        dot.setAttribute('cx', (34 + 30 * sp.r * Math.cos(ang)).toFixed(1));
+        dot.setAttribute('cy', (32 + 9 * sp.r * Math.sin(ang)).toFixed(1));
+      });
+      d.dustRaf = requestAnimationFrame(step);
+    }
+    d.dustRaf = requestAnimationFrame(step);
+  }
+
+  function bhDustStop() {
+    var d = state.bhDock;
+    if (d.dustRaf) { cancelAnimationFrame(d.dustRaf); d.dustRaf = 0; }
+  }
+
+  /* 丢入瞬间：黑洞脉冲 1 → 1.25 → 1 */
+  function bhPulse() {
+    if (!bhDockEl || state.reduced) return;
+    bhDockEl.classList.remove('is-pulse');
+    void bhDockEl.offsetWidth;
+    bhDockEl.classList.add('is-pulse');
+    clearTimeout(state.bhDock.pulseTimer);
+    state.bhDock.pulseTimer = setTimeout(function () { bhDockEl.classList.remove('is-pulse'); }, 650);
+  }
+
+  /* 把就地确认条放在落点旁（沿用 .confirm-box 样式，不做全屏遮罩） */
+  function placeStageConfirm(box, clientX, clientY) {
+    stage.appendChild(box);
+    var rect = stage.getBoundingClientRect();
+    box.style.left = '0px';
+    box.style.top = '0px';
+    var bw = box.offsetWidth;
+    var bh = box.offsetHeight;
+    box.style.left = clamp((clientX || 0) - rect.left + 14, 8, Math.max(8, rect.width - bw - 8)) + 'px';
+    box.style.top = clamp((clientY || 0) - rect.top + 14, 8, Math.max(8, rect.height - bh - 8)) + 'px';
+  }
+
+  function closeDropConfirm() {
+    if (state.dropBox && state.dropBox.el && state.dropBox.el.parentNode) {
+      state.dropBox.el.parentNode.removeChild(state.dropBox.el);
+    }
+    state.dropBox = null;
+  }
+
+  function openDropConfirm(drag) {
+    closeDropConfirm();
+    var p = state.byId.get(drag.id);
+    if (!p) return;
+    var box = el('div', 'confirm-box stage-confirm');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', '确认丢入黑洞 ' + p.name);
+    box.appendChild(el('p', 'confirm-text', '把「' + p.name + '」丢入黑洞？'));
+    box.appendChild(el('p', 'confirm-sub', '黑洞世界＝回收站，可以随时恢复；磁盘目录不会动。'));
+    var okBtn = el('button', 'mini-btn mini-danger', '丢入黑洞');
+    okBtn.type = 'button';
+    okBtn.addEventListener('click', function () {
+      okBtn.disabled = true;
+      dropPlanet(p.id, okBtn);
+    });
+    var cancelBtn = el('button', 'mini-btn', '取消');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', function () { closeDropConfirm(); });
+    box.appendChild(okBtn);
+    box.appendChild(cancelBtn);
+    placeStageConfirm(box, drag.lastClientX, drag.lastClientY);
+    state.dropBox = { el: box, id: p.id };
+  }
+
+  /* 吸入动画约 700ms：向心螺旋（每帧 θ += 0.5rad、r × 0.90、scale × 0.95）卷进黑洞中心 */
+  function suctionFx(id, done) {
+    var a = state.angles.get(id);
+    if (!a) { if (done) done(); return; }
+    cancelFx();
+    var centre = { x: CX - 360, y: CY + 330 };
+    if (bhDockEl && bhDockEl.getBoundingClientRect) {
+      var dr = bhDockEl.getBoundingClientRect();
+      centre = clientToWorld(dr.left + dr.width / 2, dr.top + dr.height / 2);
+    }
+    var x0 = CX + a.R * Math.cos(a.theta);
+    var y0 = CY + a.R * Math.sin(a.theta);
+    var dx = x0 - centre.x;
+    var dy = y0 - centre.y;
+    var r = Math.sqrt(dx * dx + dy * dy);
+    var ang = Math.atan2(dy, dx);
+    var fx = { id: id, x: x0, y: y0, opacity: 1, scale: 1, done: done };
+    state.fx = fx;
+    if (state.reduced) { fx.x = centre.x; fx.y = centre.y; fx.scale = 0.2; fx.opacity = 0; finishFx(fx); return; }
+    var dur = 700;
+    var t0 = performance.now();
+    var last = t0;
+    function step(now) {
+      if (state.fx !== fx) return;
+      var dt = Math.min(64, now - last);
+      last = now;
+      var k = clamp((now - t0) / dur, 0, 1);
+      var f = dt / 16.667;
+      ang += 0.5 * f;
+      r *= Math.pow(0.9, f);
+      fx.scale *= Math.pow(0.95, f);
+      fx.x = centre.x + r * Math.cos(ang);
+      fx.y = centre.y + r * Math.sin(ang);
+      fx.opacity = 1 - k * k;
+      if (k >= 1 || r < 4) { finishFx(fx); return; }
+      fx.raf = requestAnimationFrame(step);
+    }
+    fx.raf = requestAnimationFrame(step);
+  }
+
+  /* applyConfig + 其余星球 300ms 补位（丢入 / 删除 / 恢复 / 召回 后共用） */
+  function applyConfigTweened(cfg) {
+    var beforeR = new Map();
+    state.angles.forEach(function (a, id) { beforeR.set(id, a.R); });
+    applyConfig(cfg);
+    var targets = [];
+    beforeR.forEach(function (r0, id) {
+      var a = state.angles.get(id);
+      if (!a) return;
+      if (Math.abs(a.R - r0) > 0.05) {
+        targets.push({ id: id, fromR: r0, toR: a.R });
+        a.R = r0;
+        if (a.orbit) a.orbit.setAttribute('r', r0.toFixed(1));
+      }
+    });
+    if (targets.length) tweenOrbitLayout(targets, ORBIT_TWEEN_MS, syncOrbitSpeeds);
+    draw();
+  }
+
+  function dropPlanet(id, okBtn) {
+    var p = state.byId.get(id);
+    if (!p) return;
+    postJson('/api/edit/drop', { id: id }, 10000).then(function (data) {
+      setLauncherOnline(true);
+      if (!data || !data.ok) {
+        if (okBtn) okBtn.disabled = false;
+        toast((data && data.message) || '丢入黑洞失败', 4200);
+        return;
+      }
+      closeDropConfirm();
+      suctionFx(id, function () {
+        bhPulse();
+        applyConfigTweened(data.config);
+        if (state.drawer && state.drawer.planetId === id) closeDrawer();
+        if (state.bh.view) renderBhWorld();
+        toast('「' + p.name + '」已丢入黑洞 · 去黑洞世界可恢复', 8000, {
+          label: '撤销',
+          fn: function () { bhRestoreKey(data.key, true); }
+        });
+      });
+    }).catch(function () {
+      if (okBtn) okBtn.disabled = false;
+      setLauncherOnline(false);
+      toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
+    });
+  }
+
+  /* ---------- 黑洞世界（同页全屏视图） ---------- */
+
+  var bhPushed = false;
+
+  function bhEntries(reasons) {
+    var bh = (state.cfg && state.cfg.blackhole) || [];
+    if (!Array.isArray(bh)) return [];
+    return bh.filter(function (e) {
+      return e && e.planet && e.planet.id && reasons.indexOf(e.reason) !== -1;
+    }).slice().sort(function (a, b) { return String(b.at || '').localeCompare(String(a.at || '')); });
+  }
+
+  function bhExiledList() {
+    return state.planets.filter(function (q) { return !!q.exile; }).slice().sort(function (a, b) {
+      return String(b.exiledAt || '').localeCompare(String(a.exiledAt || ''));
+    });
+  }
+
+  function bhKeyOf(entry) { return String(entry.at || '') + '|' + String((entry.planet || {}).id || ''); }
+
+  function bhOpen(fromHash) {
+    if (!bhWorldEl || state.bh.view) return;
+    if (state.remote || state.touchUi) return;       // 手机端不出现黑洞入口、也看不到黑洞世界（只读遥控红线）
+    if (state.planetView) return;
+    state.bh.view = true;
+    state.bh.tab = 'trash';
+    stopLoop();
+    closeExileConfirm();
+    closeDropConfirm();
+    if (bhDockEl) {
+      var dr = bhDockEl.getBoundingClientRect();
+      bhWorldEl.style.setProperty('--bh-ox', (dr.left + dr.width / 2).toFixed(0) + 'px');
+      bhWorldEl.style.setProperty('--bh-oy', (dr.top + dr.height / 2).toFixed(0) + 'px');
+    }
+    bhDockHide();
+    bhWorldEl.hidden = false;
+    document.body.classList.add('bh-world-open');
+    renderBhWorld();
+    if (!state.reduced) {                            // 从黑洞位置圆形展开 350ms
+      bhWorldEl.classList.remove('is-entering');
+      void bhWorldEl.offsetWidth;
+      bhWorldEl.classList.add('is-entering');
+    }
+    try {
+      if (fromHash) {
+        bhPushed = false;
+        history.replaceState(null, '', location.pathname + location.search + '#blackhole');
+      } else {
+        bhPushed = true;
+        history.pushState({ bhWorld: 1 }, '', location.pathname + location.search + '#blackhole');
+      }
+    } catch (e) { /* 忽略 */ }
+    if (bhBackBtn) { try { bhBackBtn.focus({ preventScroll: true }); } catch (e2) { /* 忽略 */ } }
+  }
+
+  function bhClose(fromPop) {
+    if (!state.bh.view) return;
+    state.bh.view = false;
+    bhWorldEl.hidden = true;
+    bhWorldEl.classList.remove('is-entering');
+    document.body.classList.remove('bh-world-open');
+    startLoop();
+    if (fromPop) {
+      bhPushed = false;
+    } else if (bhPushed) {
+      bhPushed = false;
+      try { history.back(); } catch (e) { /* 忽略 */ }
+    } else if (location.hash === '#blackhole') {
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e2) { /* 忽略 */ }
+    }
+    bhApplyAvailability();
+    if (!fromPop && bhDockEl && bhAvailable()) {
+      try { bhDockEl.focus({ preventScroll: true }); } catch (e3) { /* 忽略 */ }
+    }
+  }
+
+  /* 恢复后 toast 说出去向：「→ 太阳系 · 轨道 3」 */
+  function bhHomeSuffix(id) {
+    var q = state.byId.get(id);
+    if (!q || isKuiper(q)) return ' → 太阳系';
+    var no = state.orbitOrder && state.orbitOrder.has(id) ? state.orbitOrder.get(id) + 1 : 0;
+    return no ? ' → 太阳系 · 轨道 ' + no : ' → 太阳系';
+  }
+
+  function bhRestoreKey(key, isUndo, btn) {
+    postJson('/api/blackhole/restore', { key: key }, 10000).then(function (data) {
+      setLauncherOnline(true);
+      if (!data || !data.ok) {
+        if (btn) btn.disabled = false;
+        toast((data && data.message) || '恢复失败', 5200);
+        return;
+      }
+      applyConfigTweened(data.config);
+      if (state.bh.view) renderBhWorld();
+      if (state.drawer && state.drawer.type === 'settings') renderSettings();
+      var q = state.byId.get(data.planetId);
+      toast((isUndo ? '已撤销：' : '') + '已恢复「' + ((q && q.name) || data.planetId) + '」' + bhHomeSuffix(data.planetId), 5200);
+    }).catch(function () {
+      if (btn) btn.disabled = false;
+      setLauncherOnline(false);
+      toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
+    });
+  }
+
+  function recallExiled(q, btn) {
+    postJson('/api/edit/exile', { id: q.id, on: false }, 10000).then(function (data) {
+      setLauncherOnline(true);
+      if (!data || !data.ok) {
+        if (btn) btn.disabled = false;
+        toast((data && data.message) || '召回失败', 4200);
+        return;
+      }
+      applyConfigTweened(data.config);
+      if (state.bh.view) renderBhWorld();
+      if (state.drawer && state.drawer.type === 'settings') renderSettings();
+      toast('已召回「' + q.name + '」' + bhHomeSuffix(q.id), 5200);
+    }).catch(function () {
+      if (btn) btn.disabled = false;
+      setLauncherOnline(false);
+      toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
+    });
+  }
+
+  function bhRowBase(p) {
+    var row = el('div', 'bh-row');
+    var dot = el('span', 'dot');
+    dot.style.background = planetColor(p);
+    row.appendChild(dot);
+    var meta = el('div', 'bh-meta');
+    meta.appendChild(el('span', 'bh-name', p.name || p.id));
+    row.appendChild(meta);
+    return { row: row, meta: meta };
+  }
+
+  function bhRowForTrash(entry) {
+    var p = entry.planet;
+    var key = bhKeyOf(entry);
+    var base = bhRowBase(p);
+    var info = el('span', 'bh-info');
+    info.appendChild(el('span', 'bh-chip', entry.reason === 'dropped' ? '丢入黑洞' : '删除'));
+    var at = entry.at ? new Date(entry.at) : null;
+    var atText = at && !isNaN(at.getTime()) ? fmtDateTime.format(at) : '时间未知';
+    var orbitText = entry.fromOrbit == null ? '未占主轨' : '原轨道 ' + entry.fromOrbit;
+    info.appendChild(document.createTextNode(p.id + ' · ' + atText + ' · ' + orbitText));
+    base.meta.appendChild(info);
+    var acts = el('div', 'bh-acts');
+    var resBtn = el('button', 'mini-btn', '恢复');
+    resBtn.type = 'button';
+    resBtn.setAttribute('aria-label', '恢复 ' + (p.name || p.id));
+    resBtn.addEventListener('click', function () {
+      resBtn.disabled = true;
+      bhRestoreKey(key, false, resBtn);
+    });
+    var purgeBtn = el('button', 'mini-btn mini-danger', '彻底销毁');
+    purgeBtn.type = 'button';
+    purgeBtn.setAttribute('aria-label', '彻底销毁 ' + (p.name || p.id));
+    purgeBtn.addEventListener('click', function () { bhPurgeConfirm(base.row, entry, key); });
+    acts.appendChild(resBtn);
+    acts.appendChild(purgeBtn);
+    base.row.appendChild(acts);
+    return base.row;
+  }
+
+  function bhRowForExile(q) {
+    var base = bhRowBase(q);
+    var info = el('span', 'bh-info');
+    info.appendChild(el('span', 'bh-chip', '流放'));
+    var ex = q.exiledAt ? new Date(q.exiledAt) : null;
+    var exText = ex && !isNaN(ex.getTime()) ? fmtDateTime.format(ex) : '时间未知';
+    var orbitText = isKuiper(q) ? '未占主轨' : '原轨道 ' + (Number(q.orbit) || 0);
+    info.appendChild(document.createTextNode(q.id + ' · ' + exText + ' · ' + orbitText));
+    base.meta.appendChild(info);
+    var acts = el('div', 'bh-acts');
+    var backBtn = el('button', 'mini-btn', '召回');
+    backBtn.type = 'button';
+    backBtn.setAttribute('aria-label', '召回 ' + (q.name || q.id));
+    backBtn.addEventListener('click', function () {
+      backBtn.disabled = true;
+      recallExiled(q, backBtn);
+    });
+    acts.appendChild(backBtn);
+    base.row.appendChild(acts);
+    return base.row;
+  }
+
+  function bhPurgeConfirm(row, entry, key) {
+    if (row.querySelector('.confirm-box')) return;
+    var p = entry.planet || {};
+    var box = el('div', 'confirm-box');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', '确认彻底销毁 ' + (p.name || p.id));
+    box.appendChild(el('p', 'confirm-text', '彻底销毁「' + (p.name || p.id) + '」？销毁后无法恢复（磁盘目录不会动）。'));
+    var okBtn = el('button', 'mini-btn mini-danger', '彻底销毁');
+    okBtn.type = 'button';
+    okBtn.addEventListener('click', function () {
+      okBtn.disabled = true;
+      postJson('/api/blackhole/purge', { key: key }, 10000).then(function (data) {
+        setLauncherOnline(true);
+        if (!data || !data.ok) {
+          okBtn.disabled = false;
+          toast((data && data.message) || '彻底销毁失败', 4200);
+          return;
+        }
+        applyConfig(data.config);
+        renderBhWorld();
+        toast(data.message || '已彻底销毁', 3200);
+      }).catch(function () {
+        okBtn.disabled = false;
+        setLauncherOnline(false);
+        toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
+      });
+    });
+    var cancelBtn = el('button', 'mini-btn', '取消');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', function () { box.remove(); });
+    box.appendChild(okBtn);
+    box.appendChild(cancelBtn);
+    row.appendChild(box);
+  }
+
+  function bhEmptyConfirm() {
+    var host = bhListEl ? bhListEl.parentNode : null;
+    if (!host) return;
+    var old = host.querySelector('.bh-empty-confirm');
+    if (old) { old.remove(); return; }
+    var trash = bhEntries(['dropped', 'deleted']);
+    if (!trash.length) return;
+    var box = el('div', 'confirm-box bh-empty-confirm');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', '确认清空回收站');
+    box.appendChild(el('p', 'confirm-text', '清空回收站（' + trash.length + ' 颗）？彻底销毁后无法恢复（磁盘目录不会动）。'));
+    var okBtn = el('button', 'mini-btn mini-danger', '清空回收站');
+    okBtn.type = 'button';
+    okBtn.addEventListener('click', function () {
+      okBtn.disabled = true;
+      postJson('/api/blackhole/empty', {}, 10000).then(function (data) {
+        setLauncherOnline(true);
+        if (!data || !data.ok) {
+          okBtn.disabled = false;
+          toast((data && data.message) || '清空失败', 4200);
+          return;
+        }
+        applyConfig(data.config);
+        renderBhWorld();
+        toast(data.message || '已清空回收站', 3600);
+      }).catch(function () {
+        okBtn.disabled = false;
+        setLauncherOnline(false);
+        toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
+      });
+    });
+    var cancelBtn = el('button', 'mini-btn', '取消');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', function () { box.remove(); });
+    box.appendChild(okBtn);
+    box.appendChild(cancelBtn);
+    host.insertBefore(box, bhListEl);
+  }
+
+  function bhSetTab(tab) {
+    state.bh.tab = tab === 'exile' ? 'exile' : 'trash';
+    renderBhWorld();
+    var t = state.bh.tab === 'exile' ? bhTabExile : bhTabTrash;
+    if (t) { try { t.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } }
+  }
+
+  function renderBhWorld() {
+    if (!bhWorldEl || !state.bh.view) return;
+    var trash = bhEntries(['dropped', 'deleted']);
+    var exiled = bhExiledList();
+    var tab = state.bh.tab === 'exile' ? 'exile' : 'trash';
+    if (bhTabTrash) {
+      bhTabTrash.setAttribute('aria-selected', tab === 'trash' ? 'true' : 'false');
+      bhTabTrash.tabIndex = tab === 'trash' ? 0 : -1;
+    }
+    if (bhTabExile) {
+      bhTabExile.setAttribute('aria-selected', tab === 'exile' ? 'true' : 'false');
+      bhTabExile.tabIndex = tab === 'exile' ? 0 : -1;
+    }
+    if (bhCountTrash) bhCountTrash.textContent = String(trash.length);
+    if (bhCountExile) bhCountExile.textContent = String(exiled.length);
+    if (bhEmptyBtn) {
+      bhEmptyBtn.hidden = tab !== 'trash';
+      bhEmptyBtn.disabled = !trash.length;
+      bhEmptyBtn.textContent = '清空回收站' + (trash.length ? '（' + trash.length + '）' : '');
+    }
+    if (bhListEl) {
+      bhListEl.textContent = '';
+      bhListEl.setAttribute('aria-labelledby', tab === 'trash' ? 'bh-tab-trash' : 'bh-tab-exile');
+      if (tab === 'trash') trash.forEach(function (e) { bhListEl.appendChild(bhRowForTrash(e)); });
+      else exiled.forEach(function (q) { bhListEl.appendChild(bhRowForExile(q)); });
+    }
+    if (bhBlankEl) {
+      bhBlankEl.hidden = !(tab === 'trash' ? !trash.length : !exiled.length);
+      bhBlankEl.textContent = tab === 'trash'
+        ? '黑洞里目前是空的。被丢入或删除的星球会收在这里，可以恢复。'
+        : '目前没有流放的星球。编辑模式下把星球拖出柯伊伯带松手并确认，就会流放到这里。';
+    }
+  }
+
+  function bhOnKey(ev) {
+    if (ev.key === 'Escape') { ev.preventDefault(); bhClose(); }
   }
 
   /* ---------- 构建地图 ---------- */
@@ -519,7 +1761,7 @@
     layers.stars = svgEl('g', { 'class': 'stars' });
     layers.kuiper = svgEl('g', { 'class': 'kuiper-layer', 'aria-hidden': 'true' });
     layers.orbits = svgEl('g', { 'class': 'orbit-layer' });
-    layers.gravity = svgEl('g', { 'class': 'gravity-layer', style: 'display:none' });
+    layers.gravity = svgEl('g', { 'class': 'gravity-layer', style: state.gravity ? '' : 'display:none' });
     layers.sun = svgEl('g', { 'class': 'sun-layer' });
     layers.planets = svgEl('g', { 'class': 'planet-layer' });
     sky.appendChild(layers.stars);
@@ -624,13 +1866,15 @@
     for (var i = 0; i < 190; i++) {
       var a = rnd() * Math.PI * 2;
       var r = kIn + 3 + rnd() * (kOut - kIn - 6);
-      layer.appendChild(svgEl('circle', {
+      var dot = svgEl('circle', {
         'class': 'kuiper-dot',
         cx: (CX + r * Math.cos(a)).toFixed(1),
         cy: (CY + r * Math.sin(a)).toFixed(1),
         r: (0.5 + rnd() * 1.1).toFixed(2),
         opacity: (0.18 + rnd() * 0.45).toFixed(2)
-      }));
+      });
+      dot.style.animationDelay = (0.02 + (a / (Math.PI * 2)) * 0.32).toFixed(3) + 's';   // 批 8：开启时沿圆周渐次淡入
+      layer.appendChild(dot);
     }
     var label = svgEl('text', { 'class': 'kuiper-label', x: CX, y: (CY - kR + 4).toFixed(1) });
     label.textContent = '柯伊伯带';
@@ -680,6 +1924,7 @@
         }
       });
       hit.addEventListener('pointerenter', function (ev) {
+        if (ev.pointerType === 'touch') return;   // 触屏没有悬停：气泡只给鼠标
         node.classList.add('is-hot');
         showSatTip(p.id, s, ev.clientX, ev.clientY);
       });
@@ -688,6 +1933,7 @@
         if (state.tipFor === 'sat:' + s.id) hideTip();
       });
       hit.addEventListener('pointermove', function (ev) {
+        if (ev.pointerType === 'touch') return;
         if (state.tipFor === 'sat:' + s.id) placeTip(ev.clientX, ev.clientY);
       });
       group.appendChild(node);
@@ -753,6 +1999,7 @@
 
     var orbit = state.orbits.get(p.id);
 
+    group.addEventListener('pointerdown', function (ev) { onPlanetDragDown(ev, p.id); });   // 批 9：编辑模式拖拽改轨
     group.addEventListener('click', function () { onPlanetClick(p.id); });
     group.addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
@@ -761,6 +2008,7 @@
       }
     });
     group.addEventListener('pointerenter', function (ev) {
+      if (ev.pointerType === 'touch') return;   // 触屏没有悬停：气泡只给鼠标
       if (orbit) orbit.classList.add('is-hover');
       showTip(p.id, ev.clientX, ev.clientY);
     });
@@ -769,6 +2017,7 @@
       if (state.tipFor === p.id) hideTip();
     });
     group.addEventListener('pointermove', function (ev) {
+      if (ev.pointerType === 'touch') return;
       if (state.tipFor === p.id) placeTip(ev.clientX, ev.clientY);
     });
     group.addEventListener('focus', function () {
@@ -860,13 +2109,28 @@
 
   function draw() {
     var entries = [];
+    var drag = state.drag && state.drag.active ? state.drag : null;
+    var fx = state.fx;
     state.planets.forEach(function (p) {
       var a = state.angles.get(p.id);
       if (!a) return;
-      var R = a.R;
-      var x = CX + R * Math.cos(a.theta);
-      var y = CY + R * Math.sin(a.theta);
-      a.group.setAttribute('transform', 'translate(' + x.toFixed(1) + ' ' + y.toFixed(1) + ')');
+      var x, y, scaleS = '';
+      if (drag && drag.id === p.id) {
+        // 批 9：被拖星球 1:1 跟手（由拖拽控制器接管位置），这里不再按轨道算
+        x = drag.x;
+        y = drag.y;
+      } else {
+        var R = a.R;
+        x = CX + R * Math.cos(a.theta);
+        y = CY + R * Math.sin(a.theta);
+        if (fx && fx.id === p.id) {
+          x = fx.x;
+          y = fx.y;
+          a.group.style.opacity = fx.opacity >= 1 ? '' : fx.opacity.toFixed(3);
+          if (fx.scale && Math.abs(fx.scale - 1) > 0.001) scaleS = ' scale(' + fx.scale.toFixed(3) + ')';
+        }
+      }
+      a.group.setAttribute('transform', 'translate(' + x.toFixed(1) + ' ' + y.toFixed(1) + ')' + scaleS);
       state.pos.set(p.id, { x: x, y: y });
       a.sats.forEach(function (s) {
         s.theta += s._dt || 0;
@@ -945,6 +2209,7 @@
   }
 
   function startLoop() {
+    if (state.planetView) return;   // 2026-12-24 批 7：星球视图期间主图循环停住
     if (state.reduced) {
       state.planets.forEach(function (p) {
         var ra = state.angles.get(p.id);
@@ -958,6 +2223,1213 @@
 
   function stopLoop() {
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+  }
+
+  /* ---------- 2026-12-24 批 7：星球视图（WebGL 球体 + 视角交互 + 降级） ---------- */
+
+  var PV_DEFAULT_SCALE = 0.80;      // 球体直径 = min(视口宽, 视口高) × scale
+  var PV_MIN_SCALE = 0.50;
+  var PV_MAX_SCALE = 1.05;
+  var PV_PITCH_MAX = 80 * Math.PI / 180;
+  var PV_ROT_K = 0.008;             // 拖动灵敏度：rad / 像素
+  var PV_STOP_V = 0.0004;           // 惯性低于此值（rad / 帧）就停
+  var PV_TW = 512, PV_TH = 256;     // 球面纹理：512×256 等距柱状，行 0 = 北极
+  var PV_MESH_LON = 96, PV_MESH_LAT = 48;
+  var pvTexCache = new Map();
+  var pvRaf = 0, pvLastTs = 0;
+  // 2026-12-25 修补：WebGL 上下文与 GL 对象跨次进入复用（退出时不再主动丢上下文），
+  // 否则同一个 canvas 丢掉上下文后，第二次进入拿到的是已丢失的上下文 → 球体空白。
+  var pvGL = null, pvGLRes = null, pvGLWired = false;
+  var pvPushed = false;             // 进入时 pushState 过 #planet/<id>，退出时回退（手机系统返回键）
+
+  function pvIdleYaw() { return 0; }
+  function pvIdlePitch() { return -0.2; }
+
+  function pvOpen(id, fromHash) {
+    if (state.planetView || !pvEl) return;
+    var p = state.byId.get(id);
+    if (!p || p.hidden || p.exile) return;
+    if (state.pvClickTimer) { clearTimeout(state.pvClickTimer); state.pvClickTimer = 0; state.pvClickId = null; }
+    selectPlanet(id, { push: false });
+    // 2026-12-25 修补：进入前先收起抽屉（手机端抽屉≈整屏，退出时挡住星图，看起来像「退不出来」）
+    if (drawerEl && !drawerEl.hidden) closeDrawer();
+    var a = state.angles.get(id);
+    var sr = (a && a.group) ? a.group.getBoundingClientRect() : null;
+    state.planetView = {
+      id: id,
+      yaw: pvIdleYaw(), pitch: pvIdlePitch(), scale: PV_DEFAULT_SCALE,
+      vYaw: 0, vPitch: 0,
+      drag: null, closing: false, ctxWired: false, glLost: false, autoSpin: true,
+      satT: 0, satEls: [], cityEl: null, cityChip: null,   // 批 11：子卫星轨道 + 资源点
+      gl: null, uYaw: null, uPitch: null, idxCount: 0, texCanvas: null,
+      period: 9 + (Number(p.orbit) || 0) * 2.2,
+      fromRect: sr ? { left: sr.left, top: sr.top, width: sr.width, height: sr.height } : null
+    };
+    stopLoop();                       // 进入：停主图 rAF
+    hideTip();
+    pvEl.hidden = false;
+    document.body.classList.add('pv-open');
+    if (state.toolbarOn && toolBarEl) pvEl.appendChild(toolBarEl);   // 工具栏按既有设置决定是否在星球视图显示
+    pvEl.classList.toggle('tool-hand', state.tool === 'hand');
+    pvUpdateInfo(p);
+    pvApplyGlow(p);                     // 批 8：外部光晕随 look.glow
+    pvSkyDrawn.ox = NaN; pvSkyDrawn.oy = NaN;
+    if (pvSpinBtn) pvSpinBtn.setAttribute('aria-pressed', 'true');
+    pvLayout(state.planetView, true);
+    pvResBuild(state.planetView, p);          // 批 11：主城点 + 子卫星轨道 + 左下 chips
+    if (sr && !state.reduced) pvFlipIn(sr);
+    pvStartLoop();
+    try {                              // 记一条历史：手机系统返回键 / 手势、桌面浏览器后退都能退出星球视图
+      if (fromHash) {
+        pvPushed = false;              // 批 8：刷新恢复进入，URL 已带 #planet/<id>，退出时用 replaceState 清掉
+      } else {
+        history.pushState({ pvPlanet: id }, '', location.pathname + location.search + '#planet/' + encodeURIComponent(id));
+        pvPushed = true;
+      }
+    } catch (e) { pvPushed = false; }
+    if (pvBackBtn) pvBackBtn.focus();
+  }
+
+  function pvFlipIn(startRect) {
+    var w = pvGlobeEl.offsetWidth || 1;
+    var rect = pvEl.getBoundingClientRect();
+    var dx = (startRect.left + startRect.width / 2) - (rect.left + rect.width * 0.5);
+    var dy = (startRect.top + startRect.height / 2) - (rect.top + rect.height * 0.48);
+    var k = Math.max(0.02, startRect.width / w);
+    pvGlobeEl.style.transition = 'none';
+    pvGlobeEl.style.transform = 'translate(-50%, -50%) translate(' + dx.toFixed(1) + 'px, ' + dy.toFixed(1) + 'px) scale(' + k.toFixed(3) + ')';
+    void pvGlobeEl.offsetWidth;
+    requestAnimationFrame(function () {
+      if (!state.planetView) return;
+      pvGlobeEl.style.transition = '';
+      pvGlobeEl.style.transform = 'translate(-50%, -50%)';
+    });
+    // 兜底：不管过渡事件是否按时到，0.5 秒后一定落在终态
+    setTimeout(function () {
+      if (state.planetView && !state.planetView.closing) pvGlobeEl.style.transform = 'translate(-50%, -50%)';
+    }, 500);
+  }
+
+  function pvLayout(pv, initial) {
+    if (!pv || !pvEl) return;
+    var rect = pvEl.getBoundingClientRect();
+    var vw = Math.max(1, rect.width);
+    var vh = Math.max(1, rect.height);
+    var d = Math.max(64, Math.round(Math.min(vw, vh) * pv.scale));
+    pvGlobeEl.style.width = d + 'px';
+    pvGlobeEl.style.height = d + 'px';
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var px = Math.max(1, Math.round(d * dpr));
+    if (pvCanvas.width !== px || pvCanvas.height !== px) {
+      pvCanvas.width = px;
+      pvCanvas.height = px;
+    }
+    if (initial) pvSetupGL(pv);
+  }
+
+  /* SVG 元素没有 hidden 属性反射：pvSvgEl.hidden = false 只是加了个 JS 属性，标签上的 hidden 还在 → 永远看不见 */
+  function pvShowSvg(on) {
+    if (!pvSvgEl) return;
+    if (on) pvSvgEl.removeAttribute('hidden');
+    else pvSvgEl.setAttribute('hidden', '');
+  }
+
+  function pvReleaseGL(gl) {
+    if (!pvGLRes) return;
+    try {
+      if (gl && !(gl.isContextLost && gl.isContextLost())) {
+        if (pvGLRes.prog) gl.deleteProgram(pvGLRes.prog);
+        if (pvGLRes.vbo) gl.deleteBuffer(pvGLRes.vbo);
+        if (pvGLRes.ibo) gl.deleteBuffer(pvGLRes.ibo);
+        if (pvGLRes.tex) gl.deleteTexture(pvGLRes.tex);
+      }
+    } catch (e) { /* 忽略 */ }
+    pvGLRes = null;
+  }
+
+  function pvWireGL() {                      // 上下文丢失监听只挂一次（之前每次进入都挂，会累积）
+    if (pvGLWired) return;
+    pvGLWired = true;
+    pvCanvas.addEventListener('webglcontextlost', function (ev) {
+      ev.preventDefault();
+      var pv = state.planetView;
+      if (!pv || !pv.gl) return;
+      pv.glLost = true;
+      setTimeout(function () {
+        if (state.planetView !== pv || !pv.glLost) return;
+        pv.gl = null;                        // 上下文不可恢复：降级为静态 SVG 球
+        var pp = state.byId.get(pv.id);
+        if (pp) pvFallback(pv, pp, 'lost');
+      }, 3000);
+    });
+    pvCanvas.addEventListener('webglcontextrestored', function () {
+      var pv = state.planetView;
+      if (!pv) return;
+      pv.glLost = false;
+      var pp = state.byId.get(pv.id);
+      if (!pp) return;
+      pv.gl = pvGL || pvCanvas.getContext('webgl');
+      try {
+        pvReleaseGL(pv.gl);
+        pvBuildGLObjects(pv, pp);
+        pvCanvas.hidden = false;
+        pvShowSvg(false);
+        pvNoglEl.hidden = true;
+        pvSetFallbackScale(false);
+      } catch (e3) { pv.gl = null; pvFallback(pv, pp, 'lost'); }
+    });
+  }
+
+  function pvSetupGL(pv) {
+    var p = state.byId.get(pv.id);
+    if (!p || !pvCanvas) return;
+    var gl = null;
+    try {
+      gl = pvGL || pvCanvas.getContext('webgl', { antialias: true, alpha: true, premultipliedAlpha: true })
+        || pvCanvas.getContext('experimental-webgl');
+    } catch (e) { gl = null; }
+    if (!gl) { pvFallback(pv, p, 'nogl'); return; }
+    if (gl.isContextLost && gl.isContextLost()) { pvFallback(pv, p, 'lost'); return; }
+    pvGL = gl;
+    pv.gl = gl;
+    pvWireGL();
+    pvReleaseGL(gl);
+    try {
+      pvBuildGLObjects(pv, p);
+    } catch (e2) {
+      pv.gl = null;
+      pvFallback(pv, p, 'lost');
+      return;
+    }
+    pvCanvas.hidden = false;
+    pvShowSvg(false);
+    pvNoglEl.hidden = true;
+    pvSetFallbackScale(false);
+  }
+
+  function pvCompile(gl, type, src) {
+    var s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader');
+    return s;
+  }
+
+  function pvBuildGLObjects(pv, p) {
+    var gl = pv.gl;
+    var vs = pvCompile(gl, gl.VERTEX_SHADER, [
+      'attribute vec3 aPos;',
+      'attribute vec2 aUV;',
+      'uniform float uYaw, uPitch;',
+      'varying vec2 vUV;',
+      'varying vec3 vN;',
+      'vec3 rot(vec3 p) {',
+      '  float cy = cos(uYaw), sy = sin(uYaw), cp = cos(uPitch), sp = sin(uPitch);',
+      '  p = vec3(cy * p.x + sy * p.z, p.y, -sy * p.x + cy * p.z);',
+      '  p = vec3(p.x, cp * p.y - sp * p.z, sp * p.y + cp * p.z);',
+      '  return p;',
+      '}',
+      'void main() {',
+      '  vUV = aUV;',
+      '  vec3 p = rot(aPos);',
+      '  vN = normalize(p);',
+      '  gl_Position = vec4(p.xy, -p.z * 0.5, 1.0);',
+      '}'
+    ].join('\n'));
+    var fs = pvCompile(gl, gl.FRAGMENT_SHADER, [
+      'precision mediump float;',
+      'uniform sampler2D uTex;',
+      'uniform vec3 uSun;',
+      'uniform float uRim;',
+      'varying vec2 vUV;',
+      'varying vec3 vN;',
+      'void main() {',
+      '  vec3 n = normalize(vN);',
+      '  vec3 c = texture2D(uTex, vUV).rgb;',
+      '  float d = max(dot(n, uSun), 0.0);',
+      '  float lit = pow(d, 1.25);',
+      '  float rim = pow(1.0 - n.z, 3.0) * (0.25 + 0.75 * lit);',
+      '  vec3 col = c * (0.10 + 0.95 * lit) + vec3(0.25, 0.5, 1.0) * rim * uRim;',
+      '  gl_FragColor = vec4(col, 1.0);',
+      '}'
+    ].join('\n'));
+    var prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'link');
+    gl.useProgram(prog);
+
+    // 球面网格：UV 球 96×48（≈9.2k 三角）
+    var verts = [], idx = [];
+    var SEG_L = PV_MESH_LON, SEG_P = PV_MESH_LAT;
+    var j, i;
+    for (j = 0; j <= SEG_P; j++) {
+      var v = j / SEG_P, th = v * Math.PI;
+      for (i = 0; i <= SEG_L; i++) {
+        var u = i / SEG_L, ph = u * Math.PI * 2;
+        verts.push(Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph), u, v);
+      }
+    }
+    for (j = 0; j < SEG_P; j++) {
+      for (i = 0; i < SEG_L; i++) {
+        var a0 = j * (SEG_L + 1) + i, b0 = a0 + 1, c0 = a0 + SEG_L + 1, d0 = c0 + 1;
+        idx.push(a0, c0, b0, b0, c0, d0);
+      }
+    }
+    var vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+    var ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+    var aPos = gl.getAttribLocation(prog, 'aPos');
+    var aUV = gl.getAttribLocation(prog, 'aUV');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(aUV);
+    gl.vertexAttribPointer(aUV, 2, gl.FLOAT, false, 20, 12);
+    gl.enable(gl.DEPTH_TEST);
+
+    // 纹理：512×256，行 0 = 北极；mipmap + 各向异性，避免斑马纹（spike v2 修正 2）
+    var texCanvas = pvTexCanvas(p);
+    var tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, texCanvas);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    var aniso = gl.getExtension('EXT_texture_filter_anisotropic') || gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+    if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+
+    pv.uYaw = gl.getUniformLocation(prog, 'uYaw');
+    pv.uPitch = gl.getUniformLocation(prog, 'uPitch');
+    gl.uniform3f(gl.getUniformLocation(prog, 'uSun'), -0.55, 0.35, 0.76);
+    var lk = lookOf(p);
+    gl.uniform1f(gl.getUniformLocation(prog, 'uRim'), 0.35 + 0.65 * lk.glow);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);
+    pv.idxCount = idx.length;
+    pv.texCanvas = texCanvas;
+    pvGLRes = { prog: prog, vbo: vbo, ibo: ibo, tex: tex };   // 2026-12-25：留着下次进入前释放
+  }
+
+  function pvTexCanvas(p) {
+    var lk = lookOf(p);
+    var key = p.id + '|' + (p.color || '') + '|' + lk.pattern + '|' + lk.color2 + '|' + lk.ring + '|' + lk.glow;
+    var hit = pvTexCache.get(p.id);
+    if (hit && hit.key === key) return hit.canvas;
+    var cv = document.createElement('canvas');
+    cv.width = PV_TW;
+    cv.height = PV_TH;
+    var ctx = cv.getContext('2d');
+    var c2 = lk.color2 || '#ffffff';
+    ctx.fillStyle = planetColor(p);
+    ctx.fillRect(0, 0, PV_TW, PV_TH);
+    var i;
+    if (lk.pattern === 'bands') {
+      // 3 条纬向带（色 color2，α0.45；纬高 12% / 16% / 10%，行 0 = 北极）
+      var bands = [[0.30, 0.12], [0.55, 0.16], [0.78, 0.10]];
+      ctx.globalAlpha = 0.45;
+      ctx.fillStyle = c2;
+      for (i = 0; i < bands.length; i++) {
+        ctx.fillRect(0, Math.round(bands[i][0] * PV_TH), PV_TW, Math.round(bands[i][1] * PV_TH));
+      }
+      ctx.globalAlpha = 1;
+    } else if (lk.pattern === 'spots') {
+      // 4 块斑（色 color2，α0.42）
+      var spots = [[0.30, 0.30, 0.10], [0.62, 0.52, 0.08], [0.48, 0.70, 0.06], [0.80, 0.40, 0.05]];
+      ctx.globalAlpha = 0.42;
+      ctx.fillStyle = c2;
+      for (i = 0; i < spots.length; i++) {
+        ctx.beginPath();
+        ctx.ellipse(spots[i][0] * PV_TW, spots[i][1] * PV_TH, spots[i][2] * PV_TW, spots[i][2] * PV_TH, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    // 极冠：纬度绝对值 > 76° 混白 α0.35（行 0 = 北极）
+    var capH = Math.round(PV_TH * (90 - 76) / 180);
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, PV_TW, capH);
+    ctx.fillRect(0, PV_TH - capH, PV_TW, capH);
+    ctx.globalAlpha = 1;
+    pvTexCache.set(p.id, { key: key, canvas: cv });
+    return cv;
+  }
+
+  /* 无 WebGL / 上下文丢失：静态 SVG 球（用现有 color / pattern / ring）+ 一句提示 */
+  function pvFallback(pv, p, reason) {
+    pv.gl = null;
+    pvCanvas.hidden = true;
+    if (pvRingSvg) pvRingSvg.style.display = 'none';   // 批 8：降级静态球自带环（画在 pv-svg 里），隐藏 WebGL 环
+    pvSetFallbackScale(true);                          // 批 11：轨道 / 资源点层按静态球 0.48d 缩 0.96
+    pvShowSvg(true);
+    pvNoglEl.hidden = false;
+    pvNoglEl.textContent = reason === 'lost'
+      ? '星球的图形渲染上下文丢失，已切换为静态外观（刷新页面可恢复 WebGL）'
+      : '此浏览器不支持 WebGL，星球视图只显示外观';
+    pvSvgEl.textContent = '';
+    var lk = lookOf(p);
+    var base = planetColor(p);
+    var c2 = lk.color2 || '#ffffff';
+    var defs = svgEl('defs', {});
+    var clip = svgEl('clipPath', { id: 'pv-clip' });
+    clip.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 96 }));
+    defs.appendChild(clip);
+    pvSvgEl.appendChild(defs);
+    pvSvgEl.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 96, fill: base }));
+    var g = svgEl('g', { 'clip-path': 'url(#pv-clip)' });
+    if (lk.pattern === 'bands') {
+      [[-56, 24], [-18, 32], [26, 20]].forEach(function (b) {
+        g.appendChild(svgEl('rect', { x: -100, y: b[0], width: 200, height: b[1], fill: c2, opacity: '.45' }));
+      });
+    } else if (lk.pattern === 'spots') {
+      [[-30, -30, 28], [26, 8, 22], [6, 46, 15], [-42, 36, 13]].forEach(function (s) {
+        g.appendChild(svgEl('circle', { cx: s[0], cy: s[1], r: s[2], fill: c2, opacity: '.42' }));
+      });
+    }
+    g.appendChild(svgEl('ellipse', { cx: 0, cy: -88, rx: 84, ry: 26, fill: '#ffffff', opacity: '.35' }));
+    g.appendChild(svgEl('ellipse', { cx: 0, cy: 88, rx: 84, ry: 26, fill: '#ffffff', opacity: '.35' }));
+    pvSvgEl.appendChild(g);
+    if (lk.ring) {
+      pvSvgEl.appendChild(svgEl('ellipse', { cx: 0, cy: 0, rx: 182, ry: 50, fill: 'none', stroke: c2, 'stroke-width': 19, opacity: '.62', transform: 'rotate(-18)' }));
+    }
+  }
+
+  /* ---------- 2026-12-25 批 8：星穹细化（星点 + 视差、行星环、外部光晕） ---------- */
+
+  var PV_SKY_PAR = 0.08 / PV_ROT_K;      // 拖动 0.08× 反向视差：1 rad 偏航 ↔ 10px 星空位移（等于拖动距离的 0.08×）
+  var pvSkyDrawn = { ox: NaN, oy: NaN };
+  var pvSkySprite = null;
+  var PVR_G = 105;                       // #pv-ring viewBox 420 单位里球体半径对应的单位数（球满铺 2D 见方）
+
+  function pvSkyGlowTile() {             // 亮星 4px 光晕贴片（24×24 径向渐变，一次生成反复 drawImage）
+    if (pvSkySprite) return pvSkySprite;
+    var c = document.createElement('canvas');
+    c.width = 24;
+    c.height = 24;
+    var g = c.getContext('2d');
+    if (!g) return null;
+    var grad = g.createRadialGradient(12, 12, 0, 12, 12, 12);
+    grad.addColorStop(0, 'rgba(255, 255, 255, .95)');
+    grad.addColorStop(0.3, 'rgba(226, 232, 240, .38)');
+    grad.addColorStop(1, 'rgba(226, 232, 240, 0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 24, 24);
+    pvSkySprite = c;
+    return c;
+  }
+
+  /* 星穹星点：沿用主图星空的世界坐标分格（STAR_CELL / STAR_PER_CELL + starSeed），确定性；
+     2 层：细星（小方点）+ 亮星（带光晕）；随 yaw / pitch 反向 0.08× 视差，位移不足 0.05px 不重画 */
+  function pvDrawSky(pv, force) {
+    if (!pv || !pvSkyEl) return;
+    var rect = pvEl.getBoundingClientRect();
+    var w = Math.max(1, rect.width);
+    var h = Math.max(1, rect.height);
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    var resized = pvSkyEl.width !== cw || pvSkyEl.height !== ch;
+    if (resized) { pvSkyEl.width = cw; pvSkyEl.height = ch; }
+    var ox = -pv.yaw * PV_SKY_PAR;
+    var oy = -(pv.pitch - pvIdlePitch()) * PV_SKY_PAR;
+    if (!force && !resized && Math.abs(ox - pvSkyDrawn.ox) < 0.05 && Math.abs(oy - pvSkyDrawn.oy) < 0.05) return;
+    pvSkyDrawn.ox = ox;
+    pvSkyDrawn.oy = oy;
+    var ctx = pvSkyEl.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    var sprite = pvSkyGlowTile();
+    var i0 = Math.floor((0 - ox) / STAR_CELL), i1 = Math.floor((w - ox) / STAR_CELL);
+    var j0 = Math.floor((0 - oy) / STAR_CELL), j1 = Math.floor((h - oy) / STAR_CELL);
+    for (var ci = i0; ci <= i1; ci++) {
+      for (var cj = j0; cj <= j1; cj++) {
+        var seed = starSeed(ci, cj) || 20261221;
+        var bx = ci * STAR_CELL, by = cj * STAR_CELL;
+        for (var k = 0; k < STAR_PER_CELL; k++) {
+          seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+          var wx = bx + (seed / 0x7fffffff) * STAR_CELL;
+          seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+          var wy = by + (seed / 0x7fffffff) * STAR_CELL;
+          seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+          var rr = 0.35 + (seed / 0x7fffffff) * 1.1;
+          seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+          var op = 0.2 + (seed / 0x7fffffff) * 0.6;
+          seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+          var bright = (seed / 0x7fffffff) < 0.12;
+          var sx = wx + ox, sy = wy + oy;
+          if (sx < -12 || sx > w + 12 || sy < -12 || sy > h + 12) continue;
+          if (bright && sprite) {
+            var gsz = 8 + rr * 4;           // 直径 8–12px ≈ 4px 半透明光晕
+            ctx.globalAlpha = Math.min(1, op + 0.25);
+            ctx.drawImage(sprite, sx - gsz / 2, sy - gsz / 2, gsz, gsz);
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = '#f8fafc';
+            ctx.fillRect(sx - rr * 0.9, sy - rr * 0.9, rr * 1.8, rr * 1.8);
+          } else {
+            ctx.fillStyle = 'rgba(203, 213, 225, ' + op.toFixed(2) + ')';
+            ctx.fillRect(sx - rr * 0.6, sy - rr * 0.6, rr * 1.2, rr * 1.2);
+          }
+        }
+      }
+    }
+  }
+
+  function hexRgbStr(hex) {
+    var s = String(hex || '').trim();
+    var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+    if (!m) return '';
+    var h = m[1];
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    return parseInt(h.slice(0, 2), 16) + ', ' + parseInt(h.slice(2, 4), 16) + ', ' + parseInt(h.slice(4, 6), 16);
+  }
+
+  /* 外部光晕：随 look.glow，量级 0 0 80px rgba(color, .25) */
+  function pvApplyGlow(p) {
+    if (!pvGlowEl) return;
+    var lk = lookOf(p);
+    var rgb = hexRgbStr(planetColor(p));
+    if (!rgb) { pvGlowEl.style.boxShadow = 'none'; return; }
+    var a = 0.08 + lk.glow * 0.3;         // 0.08–0.38
+    var blur = (48 + lk.glow * 64).toFixed(0);   // 48–112px
+    var spread = (4 + lk.glow * 12).toFixed(0);
+    pvGlowEl.style.boxShadow = '0 0 ' + blur + 'px ' + spread + 'px rgba(' + rgb + ', ' + a.toFixed(2) + ')';
+  }
+
+  /* 行星环：和球体同一套旋转矩阵，把赤道面半径 1.9R 的圆环投影成椭圆（画面内倾斜 -18°）；
+     整圈画成一个闭合椭圆描边（无断口），再用「过半平面裁切」拆成前半（画在球上）与后半（再过球面 mask → 被球挡）：
+     z 在屏幕坐标里是线性的，z=0 对应的直径把椭圆正好切成前/后两半，两半共用同一条切边、不叠色也不留缝 */
+  function pvUpdateRing(pv) {
+    if (!pvRingSvg) return;
+    var p = state.byId.get(pv.id);
+    if (!p) return;
+    var lk = lookOf(p);
+    if (!lk.ring || !pv.gl || pv.glLost) {
+      if (pv.ringOff !== true) { pv.ringOff = true; pvRingSvg.style.display = 'none'; }
+      return;
+    }
+    if (pv.ringOff !== false) { pv.ringOff = false; pvRingSvg.style.display = ''; }
+    if (!pv.ringStyled) {
+      pv.ringStyled = true;
+      var color = lk.color2 || planetColor(p);
+      var sw = (PVR_G * 0.2).toFixed(1);
+      [pvRingBackEl, pvRingFrontEl].forEach(function (node) {
+        if (!node) return;
+        node.setAttribute('stroke', color);
+        node.setAttribute('stroke-width', sw);
+        node.setAttribute('opacity', '.62');
+        node.setAttribute('stroke-linejoin', 'round');
+      });
+    }
+    var RR = PVR_G * 1.9;
+    var cyv = Math.cos(pv.yaw), syv = Math.sin(pv.yaw);
+    var cp = Math.cos(pv.pitch), sp = Math.sin(pv.pitch);
+    var roll = -18 * Math.PI / 180, cr = Math.cos(roll), sr = Math.sin(roll);
+    var N = 128;
+    var pts = [];
+    for (var k = 0; k < N; k++) {
+      var a = k / N * Math.PI * 2;
+      var x0 = Math.cos(a) * RR, z0 = Math.sin(a) * RR;
+      var x1 = cyv * x0 + syv * z0;
+      var z1 = -syv * x0 + cyv * z0;
+      var y2 = -sp * z1, z2 = cp * z1;
+      var px = x1 * cr - (-y2) * sr, py = x1 * sr + (-y2) * cr;
+      pts.push({ x: px, y: py, z: z2 });
+    }
+    var str = [];
+    var cross = null, frontSample = null;
+    for (k = 0; k < N; k++) {
+      str.push(pts[k].x.toFixed(1) + ' ' + pts[k].y.toFixed(1));
+      var s0 = pts[k], s1 = pts[(k + 1) % N];
+      if (!frontSample && s0.z >= 0) frontSample = s0;
+      if (!cross && (s0.z >= 0) !== (s1.z >= 0)) {
+        var t = s0.z / (s0.z - s1.z);
+        cross = { x: s0.x + (s1.x - s0.x) * t, y: s0.y + (s1.y - s0.y) * t };
+      }
+    }
+    var d = 'M ' + str.join(' L ') + ' Z';
+    if (pvRingFrontEl) pvRingFrontEl.setAttribute('d', d);
+    if (pvRingBackEl) pvRingBackEl.setAttribute('d', d);
+    if (cross && frontSample) {
+      var cl = Math.sqrt(cross.x * cross.x + cross.y * cross.y) || 1;
+      var ux = cross.x / cl, uy = cross.y / cl;      // 切边方向（直径）
+      var nx = -uy, ny = ux;                         // 法线
+      if (frontSample.x * nx + frontSample.y * ny < 0) { nx = -nx; ny = -ny; }   // n 指向 z>0 的前半
+      var BIG = 420;
+      function quad(sx, sy) {
+        var p1 = (-ux * BIG).toFixed(1) + ' ' + (-uy * BIG).toFixed(1);
+        var p2 = (ux * BIG).toFixed(1) + ' ' + (uy * BIG).toFixed(1);
+        var p3 = (ux * BIG + sx * BIG).toFixed(1) + ' ' + (uy * BIG + sy * BIG).toFixed(1);
+        var p4 = (-ux * BIG + sx * BIG).toFixed(1) + ' ' + (-uy * BIG + sy * BIG).toFixed(1);
+        return p1 + ' ' + p2 + ' ' + p3 + ' ' + p4;
+      }
+      if (pvRingFrontPoly) pvRingFrontPoly.setAttribute('points', quad(nx, ny));
+      if (pvRingBackPoly) pvRingBackPoly.setAttribute('points', quad(-nx, -ny));
+    }
+  }
+
+/* ---------- 2026-12-25 批 11：星穹资源排布 M1（主城点 + 子卫星轨道 L8） ----------
+     第三轮口径：卫星 = 每颗一条 3D 倾斜轨道 + 一颗公转卫星点（前段盖球 / 后段被球挡）；
+     主城点 = 球面正前方（初始正面）；左下 chips 与球面点双向联动。
+     只在星球视图里生效：主图 sat-orbit / sat 一行不改（统合规划 §6 红线 11）。 */
+  var PVS_G = 105;                     // 球半径（#pv-sats viewBox 单位；1 单位 = 球直径 / 210 px）
+  var PVS_VB = 290;                    // #pv-sats viewBox 半径（±290 能画下 2.55R 上限）
+  var PVS_N = 96;                      // 每条轨道采样点数
+  var PVS_TILT = [6, -8, 12, -10, 9];  // 倾角（度），各颗小异（R3-Q6）
+  var PVS_NODE_STEP = 67;              // 升交角步进（度）
+  var PVS_ROLL = -18 * Math.PI / 180;  // 画面 roll（与批 8 行星环同一套）
+
+  function pvsDeg(d) { return d * Math.PI / 180; }
+
+  /* 轨道半径（R）：n=1 → 1.50R；n>1 → 1.35 + step·i（step = min(0.30, 0.80/(n−1))），上限 2.15R；
+     look.ring 时落在环带 1.78–2.02R 的改到 2.08R 起（依次 +0.15R，上限 2.55R），不与环叠成粗线 */
+  function pvsRadii(n, hasRing) {
+    var out = [], i, j;
+    if (n <= 0) return out;
+    var step = n > 1 ? Math.min(0.30, 0.80 / (n - 1)) : 0;
+    for (i = 0; i < n; i++) out.push(n === 1 ? 1.50 : Math.min(2.15, 1.35 + step * i));
+    if (!hasRing) return out;
+    var moved = 0;
+    for (i = 0; i < n; i++) {
+      if (out[i] < 1.78 || out[i] > 2.02) continue;
+      var r = 2.08 + 0.15 * moved;
+      moved++;
+      for (var guard = 0; guard < 8; guard++) {
+        var clash = false;
+        for (j = 0; j < n; j++) {
+          if (j !== i && Math.abs(out[j] - r) < 0.15) { clash = true; break; }
+        }
+        if (!clash) break;
+        r += 0.15;
+      }
+      out[i] = Math.min(2.55, r);
+    }
+    return out;
+  }
+
+  /* 轨道点（3D）：赤道面圆 → 绕 X 倾角 tilt → 绕 Y 升交角 node */
+  function pvsOrbitPoint(theta, r, tilt, node) {
+    var x = Math.cos(theta) * r, z = Math.sin(theta) * r;
+    var ct = Math.cos(tilt), st = Math.sin(tilt);
+    var y1 = -st * z, z1 = ct * z;
+    var cn = Math.cos(node), sn = Math.sin(node);
+    return { x: cn * x + sn * z1, y: y1, z: -sn * x + cn * z1 };
+  }
+
+  /* 半平面裁片：切线过中点、法线方向一侧的四边形（clipPath polygon） */
+  function pvsQuad(ux, uy, mx, my, nx, ny) {
+    var BIG = 600;
+    var ax = mx - ux * BIG, ay = my - uy * BIG;
+    var bx = mx + ux * BIG, by = my + uy * BIG;
+    return ax.toFixed(1) + ' ' + ay.toFixed(1) + ' ' +
+      bx.toFixed(1) + ' ' + by.toFixed(1) + ' ' +
+      (bx + nx * BIG).toFixed(1) + ' ' + (by + ny * BIG).toFixed(1) + ' ' +
+      (ax + nx * BIG).toFixed(1) + ' ' + (ay + ny * BIG).toFixed(1);
+  }
+  function pvsFullQuad() {
+    var B = PVS_VB + 40;
+    return (-B) + ' ' + (-B) + ' ' + B + ' ' + (-B) + ' ' + B + ' ' + B + ' ' + (-B) + ' ' + B;
+  }
+
+  /* 无 WebGL 降级：静态 SVG 球半径 96/200 = 0.48d（球体是 0.5d）→ 轨道层与资源点层按 0.96 缩一下才对得上 */
+  function pvSetFallbackScale(on) {
+    if (pvSatsSvg) pvSatsSvg.classList.toggle('is-fallback', !!on);
+    if (pvMarkersEl) pvMarkersEl.classList.toggle('is-fallback', !!on);
+  }
+
+  /* 星球视图自己的气泡：主图 #tip 在 .main 里（body.pv-open 时被隐藏）→ 星球视图用 #pv-tip */
+  function pvTipHide() { if (pvTipEl) pvTipEl.hidden = true; }
+
+  function pvTipAt(cx, cy) {
+    if (!pvTipEl || pvTipEl.hidden || !pvEl) return;
+    var rect = pvEl.getBoundingClientRect();
+    var w = pvTipEl.offsetWidth, h = pvTipEl.offsetHeight;
+    var x = cx - rect.left + 16, y = cy - rect.top + 16;
+    if (x + w > rect.width - 8) x = cx - rect.left - w - 16;
+    if (y + h > rect.height - 8) y = cy - rect.top - h - 16;
+    x = Math.max(8, x);
+    y = Math.max(8, y);
+    pvTipEl.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px)';
+  }
+
+  function pvSatTipShow(p, sat, cx, cy) {
+    if (!pvTipEl) return;
+    pvTipEl.textContent = '';
+    var h3 = document.createElement('h3');
+    h3.textContent = sat.name || sat.id;
+    var tag = document.createElement('span');
+    tag.className = 'tier';
+    tag.textContent = '卫星';
+    h3.appendChild(tag);
+    pvTipEl.appendChild(h3);
+    var q = document.createElement('p');
+    q.textContent = '所属：' + p.name;
+    pvTipEl.appendChild(q);
+    if (sat.path && !state.remote) {           // 手机端不显示路径（沿用 renderSatellite 的 state.remote 处理）
+      var pp = document.createElement('p');
+      pp.className = 'path';
+      pp.setAttribute('translate', 'no');
+      pp.textContent = sat.path;
+      pvTipEl.appendChild(pp);
+    }
+    var go = document.createElement('p');
+    go.className = 'go';
+    go.textContent = state.mode === 'run' ? '点击打开' : state.mode === 'preview' ? '点击查看子模块' : '点击编辑子模块';
+    pvTipEl.appendChild(go);
+    pvTipEl.hidden = false;
+    pvTipAt(cx, cy);
+  }
+
+  function pvCityTipShow(p, cx, cy) {
+    if (!pvTipEl) return;
+    pvTipEl.textContent = '';
+    var h3 = document.createElement('h3');
+    h3.textContent = p.name;
+    var tag = document.createElement('span');
+    tag.className = 'tier';
+    tag.textContent = '主入口';
+    h3.appendChild(tag);
+    pvTipEl.appendChild(h3);
+    var go = document.createElement('p');
+    go.className = 'go';
+    go.textContent = state.remote ? '点击让电脑打开中枢' : '点击打开中枢';
+    pvTipEl.appendChild(go);
+    pvTipEl.hidden = false;
+    pvTipAt(cx, cy);
+  }
+
+  function pvDotEl() {
+    var d = document.createElement('span');
+    d.className = 'pv-dot';
+    d.setAttribute('aria-hidden', 'true');
+    return d;
+  }
+
+  function pvChipEl(iconText, name, label) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pv-chip';
+    b.setAttribute('aria-label', label);
+    var ic = document.createElement('span');
+    ic.className = 'pv-chip-ic';
+    ic.setAttribute('aria-hidden', 'true');
+    ic.textContent = iconText;
+    var nm = document.createElement('span');
+    nm.className = 'pv-chip-nm';
+    nm.textContent = name;
+    b.appendChild(ic);
+    b.appendChild(nm);
+    return b;
+  }
+
+  /* 刚拖完（5px 阈值后松手）400ms 内不触发资源点 click：不误开（沿用批 9 justDraggedAt 做法） */
+  function pvDragGuard(pv) { return !!(pv && pv.justDraggedAt && Date.now() - pv.justDraggedAt < 400); }
+
+  /* 资源点 ↔ 资源条 chips 的双向高亮：idx < 0 为主城点 */
+  function pvSetHot(pv, idx, on) {
+    if (!pv) return;
+    if (idx < 0) {
+      if (pv.cityEl) pv.cityEl.classList.toggle('is-hot', on);
+      if (pv.cityChip) pv.cityChip.classList.toggle('is-hot', on);
+      return;
+    }
+    var s = (pv.satEls || [])[idx];
+    if (!s) return;
+    if (s.dot) s.dot.classList.toggle('is-hot', on);
+    if (s.fpath) s.fpath.classList.toggle('is-hot', on);
+    if (s.bpath) s.bpath.classList.toggle('is-hot', on);
+    if (s.chip) s.chip.classList.toggle('is-hot', on);
+  }
+
+  /* 点卫星点 / 卫星 chip：同主图当前模式语义（R3-Q2 → A）——
+     预览 → 退出星球视图并打开卫星抽屉；手机只读 / 触屏 → 抽屉走 /api/satellite；运行 → openSatellite；编辑 → 抽屉编辑子模块 */
+  function pvSatActivate(p, sat) {
+    var pv = state.planetView;
+    if (!pv || pv.closing || !p || !sat) return;
+    if (pvDragGuard(pv)) return;
+    pvTipHide();
+    pvClose(function () {
+      if (state.remote || state.touchUi) {
+        selectPlanet(p.id, { push: true });
+        openDrawer({ type: 'satellite', planetId: p.id, satId: sat.id });
+        return;
+      }
+      if (state.mode === 'run') { openSatellite(p.id, sat); return; }
+      selectPlanet(p.id, { push: true });
+      if (state.mode === 'preview') openDrawer({ type: 'satellite', planetId: p.id, satId: sat.id });
+      else openDrawer({ type: 'edit', planetId: p.id, focusSat: sat.id });
+    });
+  }
+
+  /* 建立资源层：主城点（球面）+ 每条卫星一条轨道（L8：整圈 path 拆前后两片，后片 mask 挖球）+ 卫星点 + 左下 chips */
+  function pvResBuild(pv, p) {
+    pv.satEls = [];
+    pv.cityEl = null;
+    pv.cityChip = null;
+    pv.satT = 0;
+    pvTipHide();
+    if (pvResEl) pvResEl.textContent = '';
+    if (pvMarkersEl) pvMarkersEl.textContent = '';
+    if (pvSatsSvg) pvSatsSvg.textContent = '';
+    if (!pv || !p) return;
+    var sats = p.satellites || [];
+    var dead = p.tier === 'draft' || !p.entry || p.entry.type === 'unknown';
+
+    // ── 主城点 / 主入口 chip（无 entry 的未点亮星不显示）
+    if (!dead && pvMarkersEl && pvResEl) {
+      var cbtn = document.createElement('button');
+      cbtn.type = 'button';
+      cbtn.className = 'pv-marker pv-city-marker';
+      cbtn.tabIndex = -1;
+      cbtn.hidden = true;
+      cbtn.setAttribute('aria-label', '打开中枢：' + p.name);
+      cbtn.appendChild(pvDotEl());
+      cbtn.addEventListener('pointerenter', function (ev) {
+        if (ev.pointerType === 'touch') return;
+        pvSetHot(pv, -1, true);
+        pvCityTipShow(p, ev.clientX, ev.clientY);
+      });
+      cbtn.addEventListener('pointerleave', function () { pvSetHot(pv, -1, false); pvTipHide(); });
+      cbtn.addEventListener('pointermove', function (ev) {
+        if (ev.pointerType === 'touch') return;
+        if (pvTipEl && !pvTipEl.hidden) pvTipAt(ev.clientX, ev.clientY);
+      });
+      cbtn.addEventListener('click', function () { if (!pvDragGuard(pv)) openPlanet(p.id); });
+      pvMarkersEl.appendChild(cbtn);
+      pv.cityEl = cbtn;
+
+      var cchip = pvChipEl('◉', '主入口', '打开中枢：' + p.name);
+      cchip.addEventListener('click', function () { if (!pvDragGuard(pv)) openPlanet(p.id); });
+      cchip.addEventListener('pointerenter', function (ev) {
+        if (ev.pointerType === 'touch') return;
+        pvSetHot(pv, -1, true);
+        pvCityTipShow(p, ev.clientX, ev.clientY);
+      });
+      cchip.addEventListener('pointerleave', function () { pvSetHot(pv, -1, false); pvTipHide(); });
+      cchip.addEventListener('focus', function () { pvSetHot(pv, -1, true); });
+      cchip.addEventListener('blur', function () { pvSetHot(pv, -1, false); pvTipHide(); });
+      pvResEl.appendChild(cchip);
+      pv.cityChip = cchip;
+    }
+
+    // ── 子卫星轨道（L8）
+    if (sats.length && pvSatsSvg && pvMarkersEl && pvResEl) {
+      var lk = lookOf(p);
+      var radii = pvsRadii(sats.length, !!lk.ring);
+      var defs = svgEl('defs', {});
+      var maskEl = svgEl('mask', { id: 'pvs-mask', maskUnits: 'userSpaceOnUse', x: -PVS_VB, y: -PVS_VB, width: PVS_VB * 2, height: PVS_VB * 2 });
+      maskEl.appendChild(svgEl('rect', { x: -PVS_VB, y: -PVS_VB, width: PVS_VB * 2, height: PVS_VB * 2, fill: '#fff' }));
+      maskEl.appendChild(svgEl('circle', { cx: 0, cy: 0, r: PVS_G, fill: '#000' }));
+      defs.appendChild(maskEl);
+      var backG = svgEl('g', { mask: 'url(#pvs-mask)' });
+      var frontG = svgEl('g', {});
+      var nodeOff = hashNum(p.id, 40);
+
+      sats.forEach(function (sat, i) {
+        var fid = 'pvs-f-' + i, bid = 'pvs-b-' + i;
+        var fpoly = svgEl('polygon', { points: '0 0 0 0' });
+        var bpoly = svgEl('polygon', { points: '0 0 0 0' });
+        var fclip = svgEl('clipPath', { id: fid });
+        fclip.appendChild(fpoly);
+        var bclip = svgEl('clipPath', { id: bid });
+        bclip.appendChild(bpoly);
+        defs.appendChild(fclip);
+        defs.appendChild(bclip);
+        var fpath = svgEl('path', { 'class': 'pv-orbit' });
+        var bpath = svgEl('path', { 'class': 'pv-orbit' });
+        var fg = svgEl('g', { 'clip-path': 'url(#' + fid + ')' });
+        fg.appendChild(fpath);
+        var bg = svgEl('g', { 'clip-path': 'url(#' + bid + ')' });
+        bg.appendChild(bpath);
+        frontG.appendChild(fg);
+        backG.appendChild(bg);
+
+        // 轨道 3D 采样（只算一次，之后每帧只做视图旋转）
+        var rU = radii[i] * PVS_G;
+        var tilt = pvsDeg(PVS_TILT[i % PVS_TILT.length]);
+        var node = pvsDeg(i * PVS_NODE_STEP + nodeOff);
+        var pts = [];
+        for (var k = 0; k < PVS_N; k++) pts.push(pvsOrbitPoint(k / PVS_N * Math.PI * 2, rU, tilt, node));
+
+        var dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'pv-marker pv-sat-marker';
+        dot.tabIndex = -1;
+        dot.hidden = true;
+        dot.setAttribute('aria-label', '卫星：' + (sat.name || sat.id));
+        dot.appendChild(pvDotEl());
+        dot.addEventListener('pointerenter', function (ev) {
+          if (ev.pointerType === 'touch') return;
+          pvSetHot(pv, i, true);
+          pvSatTipShow(p, sat, ev.clientX, ev.clientY);
+        });
+        dot.addEventListener('pointerleave', function () { pvSetHot(pv, i, false); pvTipHide(); });
+        dot.addEventListener('pointermove', function (ev) {
+          if (ev.pointerType === 'touch') return;
+          if (pvTipEl && !pvTipEl.hidden) pvTipAt(ev.clientX, ev.clientY);
+        });
+        dot.addEventListener('click', function () { pvSatActivate(p, sat); });
+        pvMarkersEl.appendChild(dot);
+
+        var chip = pvChipEl('◆', sat.name || sat.id, '卫星：' + (sat.name || sat.id));
+        chip.setAttribute('data-sat', sat.id);
+        chip.addEventListener('click', function () { pvSatActivate(p, sat); });
+        chip.addEventListener('pointerenter', function (ev) {
+          if (ev.pointerType === 'touch') return;
+          pvSetHot(pv, i, true);
+          pvSatTipShow(p, sat, ev.clientX, ev.clientY);
+        });
+        chip.addEventListener('pointerleave', function () { pvSetHot(pv, i, false); pvTipHide(); });
+        chip.addEventListener('focus', function () {
+          pvSetHot(pv, i, true);
+          var r = chip.getBoundingClientRect();
+          pvSatTipShow(p, sat, r.left + Math.min(r.width, 160), r.top);
+        });
+        chip.addEventListener('blur', function () { pvSetHot(pv, i, false); pvTipHide(); });
+        pvResEl.appendChild(chip);
+
+        pv.satEls.push({
+          idx: i, sat: sat, r: rU, tilt: tilt, node: node,
+          th0: i * 2.1 + 0.6, w: 0.45 / (1 + 0.25 * i),
+          pts: pts,
+          px: new Float32Array(PVS_N), py: new Float32Array(PVS_N), pz: new Float32Array(PVS_N),
+          fpath: fpath, bpath: bpath, fpoly: fpoly, bpoly: bpoly,
+          dot: dot, dotHidden: null, chip: chip
+        });
+      });
+
+      pvSatsSvg.appendChild(defs);
+      pvSatsSvg.appendChild(backG);
+      pvSatsSvg.appendChild(frontG);
+    } else if (!sats.length && pvResEl) {
+      var note = document.createElement('p');
+      note.className = 'pv-res-note';
+      note.textContent = '还没有卫星：在中枢设置里加子模块后，会出现在星球上';
+      pvResEl.appendChild(note);
+    }
+  }
+
+  /* 每帧：主城点 + 每条轨道的前 / 后两片 + 卫星点（都跟着 pv.yaw / pv.pitch 走） */
+  function pvResFrame(pv) {
+    if (!pv) return;
+    var cy = Math.cos(pv.yaw), sy = Math.sin(pv.yaw);
+    var cp = Math.cos(pv.pitch), sp = Math.sin(pv.pitch);
+    var cr = Math.cos(PVS_ROLL), sr = Math.sin(PVS_ROLL);
+
+    // ── 主城点：球面正前方（3D 点 (0,0,1)），与 GL 着色器同一套旋转（球体本身没有画面 roll）
+    if (pv.cityEl) {
+      var gx = sy, gz1 = cy;
+      var gy2 = -sp * gz1, gz2 = cp * gz1;
+      pv.cityEl.style.left = (50 + gx * 50).toFixed(2) + '%';
+      pv.cityEl.style.top = (50 - gy2 * 50).toFixed(2) + '%';
+      var cv = gz2 >= 0.08;                 // 背面 / 贴着边缘 → 隐藏；0.08–0.2 之间淡入
+      if (pv.cityEl.hidden === cv) pv.cityEl.hidden = !cv;
+      pv.cityEl.style.opacity = cv ? (gz2 >= 0.2 ? '1' : Math.max(0, (gz2 - 0.08) / 0.12).toFixed(2)) : '0';
+    }
+
+    var els = pv.satEls || [];
+    for (var i = 0; i < els.length; i++) {
+      var s = els[i], pts = s.pts, N = pts.length;
+      var xs = s.px, ys = s.py, zs = s.pz, k, k2;
+      var dstr = [];
+      for (k = 0; k < N; k++) {
+        var q = pts[k];
+        var x1 = cy * q.x + sy * q.z, z1 = -sy * q.x + cy * q.z;
+        var y2 = cp * q.y - sp * z1, z2 = sp * q.y + cp * z1;
+        var wy = -y2;
+        xs[k] = x1 * cr - wy * sr;
+        ys[k] = x1 * sr + wy * cr;
+        zs[k] = z2;
+        dstr.push(xs[k].toFixed(1) + ' ' + ys[k].toFixed(1));
+      }
+      var d = 'M ' + dstr.join(' L ') + ' Z';
+      s.fpath.setAttribute('d', d);
+      s.bpath.setAttribute('d', d);
+
+      // 切边 = z=0 与椭圆的弦（两交点连线，不过圆心，不是直径）；法线指向前半
+      var hasF = false, hasB = false, fset = false, fx = 0, fy = 0;
+      var c1x = 0, c1y = 0, c2x = 0, c2y = 0, cn = 0;
+      for (k = 0; k < N; k++) {
+        k2 = (k + 1) % N;
+        var za = zs[k], zb = zs[k2];
+        if (za >= 0) { hasF = true; if (!fset) { fset = true; fx = xs[k]; fy = ys[k]; } } else hasB = true;
+        if ((za >= 0) !== (zb >= 0)) {
+          var tt = za / (za - zb);
+          var ix = xs[k] + (xs[k2] - xs[k]) * tt, iy = ys[k] + (ys[k2] - ys[k]) * tt;
+          if (cn === 0) { c1x = ix; c1y = iy; } else if (cn === 1) { c2x = ix; c2y = iy; }
+          cn++;
+        }
+      }
+      if (cn >= 2) {
+        var ux = c2x - c1x, uy = c2y - c1y;
+        var ul = Math.sqrt(ux * ux + uy * uy) || 1;
+        ux /= ul; uy /= ul;
+        var nx = -uy, ny = ux;
+        var mx = (c1x + c2x) / 2, my = (c1y + c2y) / 2;
+        if ((fx - mx) * nx + (fy - my) * ny < 0) { nx = -nx; ny = -ny; }
+        s.fpoly.setAttribute('points', pvsQuad(ux, uy, mx, my, nx, ny));
+        s.bpoly.setAttribute('points', pvsQuad(ux, uy, mx, my, -nx, -ny));
+      } else if (hasF && !hasB) {           // 整圈都在前半球（极端角度）：不裁，整片放前层
+        s.fpoly.setAttribute('points', pvsFullQuad());
+        s.bpoly.setAttribute('points', '0 0 0 0');
+      } else if (hasB && !hasF) {           // 整圈都在后半球：后层整片 + mask 挖球（不穿球）
+        s.fpoly.setAttribute('points', '0 0 0 0');
+        s.bpoly.setAttribute('points', pvsFullQuad());
+      } else {                              // 兜底：两片都空（不该出现）
+        s.fpoly.setAttribute('points', '0 0 0 0');
+        s.bpoly.setAttribute('points', '0 0 0 0');
+      }
+
+      // 卫星点：θ = θ0 + ω·t；z<0 且投影落在球内 → 被球挡（hidden + 不可点）
+      var th = s.th0 + s.w * (pv.satT || 0);
+      var p3 = pvsOrbitPoint(th, s.r, s.tilt, s.node);
+      var vx = cy * p3.x + sy * p3.z, vz1 = -sy * p3.x + cy * p3.z;
+      var vy2 = cp * p3.y - sp * vz1, vz2 = sp * p3.y + cp * vz1;
+      var vwy = -vy2;
+      var X = vx * cr - vwy * sr, Y = vx * sr + vwy * cr;
+      s.dot.style.left = (50 + X / PVS_G * 50).toFixed(2) + '%';
+      s.dot.style.top = (50 + Y / PVS_G * 50).toFixed(2) + '%';
+      var hid = vz2 < 0 && Math.sqrt(X * X + Y * Y) < PVS_G;
+      if (s.dotHidden !== hid) { s.dot.hidden = hid; s.dotHidden = hid; }
+    }
+  }
+
+  function pvDraw(pv) {
+    if (!pv) return;
+    if (pv.gl && !pv.glLost) {
+      var gl = pv.gl;
+      gl.viewport(0, 0, pvCanvas.width, pvCanvas.height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.uniform1f(pv.uYaw, pv.yaw);
+      gl.uniform1f(pv.uPitch, pv.pitch);
+      gl.drawElements(gl.TRIANGLES, pv.idxCount, gl.UNSIGNED_SHORT, 0);
+      pvUpdateRing(pv);                 // 批 8：行星环（前段盖球 / 后段被球挡）
+    }
+    pvDrawSky(pv, false);               // 批 8：星穹星点 + 0.08× 反向视差
+    pvResFrame(pv);                     // 批 11：子卫星轨道 + 主城点 / 卫星点（无 GL 降级时同样更新）
+  }
+
+  function pvTick(now) {
+    var pv = state.planetView;
+    if (!pv) { pvRaf = 0; return; }
+    var dt = pvLastTs ? Math.min(0.08, (now - pvLastTs) / 1000) : 0.016;
+    pvLastTs = now;
+    if (!pv.drag) {
+      if (Math.abs(pv.vYaw) > PV_STOP_V || Math.abs(pv.vPitch) > PV_STOP_V) {
+        // 松手惯性：每帧 ×0.94，低于阈值停
+        pv.yaw += pv.vYaw;
+        pv.pitch = clamp(pv.pitch + pv.vPitch, -PV_PITCH_MAX, PV_PITCH_MAX);
+        pv.vYaw *= 0.94;
+        pv.vPitch *= 0.94;
+        if (Math.abs(pv.vYaw) < PV_STOP_V) pv.vYaw = 0;
+        if (Math.abs(pv.vPitch) < PV_STOP_V) pv.vPitch = 0;
+      } else if (!state.reduced && pv.autoSpin !== false) {
+        pv.yaw += dt / pv.period;   // 停稳后回到缓慢自转（Q4）；「自转」按钮可暂停
+      }
+    }
+    if (!state.reduced && pv.autoSpin !== false) pv.satT = (pv.satT || 0) + dt;   // 批 11：卫星公转（Q3：与自转同停）
+    pvDraw(pv);
+    pvRaf = requestAnimationFrame(pvTick);
+  }
+
+  function pvStartLoop() {
+    var pv = state.planetView;
+    if (!pv) return;
+    if (state.reduced) { pvDraw(pv); return; }
+    if (!pvRaf) { pvLastTs = 0; pvRaf = requestAnimationFrame(pvTick); }
+  }
+
+  function pvStopLoop() {
+    if (pvRaf) { cancelAnimationFrame(pvRaf); pvRaf = 0; }
+  }
+
+  function pvUpdateInfo(p) {
+    var st = statusOf(p, state.runtime[p.id] || {}, state.jobs[p.id]);
+    if (pvNameEl) pvNameEl.textContent = p.name;
+    if (pvSubEl) pvSubEl.textContent = (TIER_LABEL[p.tier] || p.tier) + ' · ' + st.text;
+    if (pvHintEl) {
+      if (state.touchUi || state.remote) pvHintEl.textContent = '单指拖动旋转 · 点卫星点或左下资源条打开 · 点左上角返回太阳系';
+      else pvHintEl.textContent = '中键按住拖动旋转 · 切手形工具（H）后左键拖动旋转 · 滚轮缩放 · 点卫星点或左下资源条打开 · 双击空白或 Home 复位 · Esc 返回';
+    }
+    if (pvOpenBtn) {
+      var dead = p.tier === 'draft' || !p.entry || p.entry.type === 'unknown';
+      pvOpenBtn.disabled = dead;
+      pvOpenBtn.textContent = state.remote ? '在电脑上打开' : '打开中枢';
+      pvOpenBtn.title = dead ? '未点亮或入口未核对，不能打开' : '';
+    }
+    if (pvMobileEl) {                 // 批 8：手机端入口（手机只读模式且该中枢有 http 入口地址时才出现）
+      var mu = state.remote ? mobileUrlOf(p) : '';
+      if (mu) {
+        pvMobileEl.hidden = false;
+        pvMobileEl.href = mu;
+        pvMobileEl.setAttribute('aria-label', '在新窗口打开「' + p.name + '」手机端页面');
+      } else {
+        pvMobileEl.hidden = true;
+        pvMobileEl.removeAttribute('href');
+      }
+    }
+  }
+
+  function pvResetView() {
+    var pv = state.planetView;
+    if (!pv) return;
+    pv.yaw = pvIdleYaw();
+    pv.pitch = pvIdlePitch();
+    pv.scale = PV_DEFAULT_SCALE;
+    pv.vYaw = 0;
+    pv.vPitch = 0;
+    pvLayout(pv, false);
+    if (state.reduced) pvDraw(pv);
+  }
+
+  function pvZoom(factor) {
+    var pv = state.planetView;
+    if (!pv) return;
+    pv.scale = clamp(pv.scale * factor, PV_MIN_SCALE, PV_MAX_SCALE);
+    pvLayout(pv, false);
+    if (state.reduced) pvDraw(pv);
+  }
+
+  function pvIsUiTarget(ev) {
+    var t = ev.target;
+    return !!(t && t.closest && t.closest('.pv-head, .pv-actions, .tool-bar, .pv-res'));
+  }
+
+  function pvPointerDown(ev) {
+    var pv = state.planetView;
+    if (!pv || pv.closing || pvIsUiTarget(ev)) return;
+    var rotate = false;
+    if (ev.pointerType === 'touch') rotate = true;              // 触屏单指＝旋转
+    else if (ev.button === 1) rotate = true;                    // 鼠标中键按住拖动＝旋转
+    else if (ev.button === 0 && state.tool === 'hand') rotate = true;   // 手型工具下左键拖动＝旋转
+    if (rotate && ev.button !== 1 && ev.target && ev.target.closest && ev.target.closest('.pv-marker, .pv-res')) rotate = false;   // 批 11：点资源点 / 资源条不旋转（走 click）
+    if (!rotate) return;                                        // 默认（选取工具）左键不旋转
+    ev.preventDefault();
+    pv.drag = { id: ev.pointerId, startX: ev.clientX, startY: ev.clientY, lastX: ev.clientX, lastY: ev.clientY, moved: false };
+    pv.vYaw = 0;
+    pv.vPitch = 0;
+    pvEl.classList.add('is-dragging');
+    try { pvEl.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+    hideTip();
+    pvTipHide();
+  }
+
+  function pvPointerMove(ev) {
+    var pv = state.planetView;
+    if (!pv || !pv.drag || ev.pointerId !== pv.drag.id) return;
+    if (!pv.drag.moved) {
+      if (Math.abs(ev.clientX - pv.drag.startX) + Math.abs(ev.clientY - pv.drag.startY) < 5) return;
+      pv.drag.moved = true;
+    }
+    var dx = ev.clientX - pv.drag.lastX;
+    var dy = ev.clientY - pv.drag.lastY;
+    pv.drag.lastX = ev.clientX;
+    pv.drag.lastY = ev.clientY;
+    pv.yaw += dx * PV_ROT_K;
+    pv.pitch = clamp(pv.pitch + dy * PV_ROT_K, -PV_PITCH_MAX, PV_PITCH_MAX);
+    pv.vYaw = dx * PV_ROT_K;
+    pv.vPitch = dy * PV_ROT_K;
+    if (state.reduced) pvDraw(pv);
+  }
+
+  function pvPointerEnd(ev, cancel) {
+    var pv = state.planetView;
+    if (!pv || !pv.drag) return;
+    if (ev && ev.pointerId !== undefined && ev.pointerId !== pv.drag.id) return;
+    var d = pv.drag;
+    pv.drag = null;
+    pvEl.classList.remove('is-dragging');
+    try { pvEl.releasePointerCapture(d.id); } catch (e) { /* 忽略 */ }
+    if (cancel || !d.moved) { pv.vYaw = 0; pv.vPitch = 0; }
+    else pv.justDraggedAt = Date.now();
+    if (state.reduced) pvDraw(pv);
+  }
+
+  function pvOnWheel(ev) {
+    if (!state.planetView) return;
+    ev.preventDefault();
+    pvZoom(ev.deltaY < 0 ? 1.08 : 0.92);
+  }
+
+  function pvOnKey(ev) {
+    var pv = state.planetView;
+    if (!pv) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.key === 'Escape') {
+      if (pv.drag) { pvPointerEnd(null, true); return; }   // 拖动中 → 取消拖动
+      pvClose();                                            // 否则退出星球视图
+      return;
+    }
+    if (isTypingTarget(ev)) return;
+    var lk = String(ev.key || '').toLowerCase();
+    if (lk === 'h') { ev.preventDefault(); if (!ev.repeat) setTool('hand'); return; }
+    if (lk === 'v') { ev.preventDefault(); if (!ev.repeat) setTool('select'); return; }
+    var step = 6 * Math.PI / 180;
+    if (ev.key === 'ArrowLeft') { ev.preventDefault(); pv.yaw -= step; pv.vYaw = 0; }
+    else if (ev.key === 'ArrowRight') { ev.preventDefault(); pv.yaw += step; pv.vYaw = 0; }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); pv.pitch = clamp(pv.pitch - step, -PV_PITCH_MAX, PV_PITCH_MAX); pv.vPitch = 0; }
+    else if (ev.key === 'ArrowDown') { ev.preventDefault(); pv.pitch = clamp(pv.pitch + step, -PV_PITCH_MAX, PV_PITCH_MAX); pv.vPitch = 0; }
+    else if (ev.key === '+' || ev.key === '=') { ev.preventDefault(); pvZoom(1.08); }
+    else if (ev.key === '-' || ev.key === '_') { ev.preventDefault(); pvZoom(0.92); }
+    else if (ev.key === 'Home' || ev.key === '0') { ev.preventDefault(); pvResetView(); return; }
+    else return;
+    if (state.reduced) pvDraw(pv);
+  }
+
+  function pvClose(after) {
+    var pv = state.planetView;
+    if (!pv || pv.closing) return;
+    pv.closing = true;
+    pvStopLoop();
+    pv.drag = null;
+    pvEl.classList.remove('is-dragging');
+    var finish = function () {
+      if (state.planetView !== pv) return;
+      state.planetView = null;
+      pvEl.hidden = true;
+      document.body.classList.remove('pv-open');
+      pvGlobeEl.style.transition = '';
+      pvGlobeEl.style.transform = 'translate(-50%, -50%)';
+      if (toolBarEl && toolBarEl.parentNode === pvEl) stage.appendChild(toolBarEl);
+      pv.gl = null;                    // 2026-12-25 修补：不主动丢 WebGL 上下文，下次进入复用同一个上下文
+      if (pvPushed) {                  // 回退进入时 push 的 #planet/<id>（手机系统返回键 / 手势也能退出）
+        pvPushed = false;
+        try { history.back(); } catch (e3) { /* 忽略 */ }
+      } else if (/^#planet\//.test(location.hash || '')) {
+        try { history.replaceState(null, '', location.pathname + location.search); } catch (e4) { /* 忽略 */ }
+      }
+      startLoop();                     // 退出：恢复主图 rAF（视野 / 缩放 / 选中不变）
+      pvTipHide();                     // 批 11：星球视图气泡
+      var a = state.angles.get(pv.id);
+      if (a && a.group && a.group.focus) {
+        try { a.group.focus({ preventScroll: true }); } catch (e2) { /* 旧浏览器忽略 */ }
+      }
+      if (typeof after === 'function') after();   // 批 11：退出后再执行（点卫星点 / chip → 回主图开卫星抽屉）
+    };
+    if (state.reduced || !pv.fromRect) { finish(); return; }
+    var rect = pvEl.getBoundingClientRect();
+    var w = pvGlobeEl.offsetWidth || 1;
+    var fr = pv.fromRect;
+    var dx = (fr.left + fr.width / 2) - (rect.left + rect.width * 0.5);
+    var dy = (fr.top + fr.height / 2) - (rect.top + rect.height * 0.48);
+    var k = Math.max(0.02, fr.width / w);
+    pvGlobeEl.style.transition = 'transform .32s cubic-bezier(0.22, 1, 0.36, 1)';
+    pvGlobeEl.style.transform = 'translate(-50%, -50%) translate(' + dx.toFixed(1) + 'px, ' + dy.toFixed(1) + 'px) scale(' + k.toFixed(3) + ')';
+    var done = false;
+    var onEnd = function () {
+      if (done) return;
+      done = true;
+      pvGlobeEl.removeEventListener('transitionend', onEnd);
+      finish();
+    };
+    pvGlobeEl.addEventListener('transitionend', onEnd);
+    setTimeout(onEnd, 420);
   }
 
   /* ---------- 提示框 ---------- */
@@ -1177,10 +3649,16 @@
       counts[p.tier] = (counts[p.tier] || 0) + 1;
       if (statusOf(p, state.runtime[p.id], state.jobs[p.id]).kind === 'up') online += 1;
     });
-    var hiddenCount = state.planets.length - vis.length;
+    var hiddenCount = 0;
+    var exiledCount = 0;
+    state.planets.forEach(function (p) {
+      if (p.hidden) hiddenCount += 1;
+      if (p.exile) exiledCount += 1;
+    });
     var txt = vis.length + ' 个中枢 · 在线 ' + online + ' · 主行星 ' + counts.major;
     if (counts.draft) txt += ' · 未点亮 ' + counts.draft;
     if (hiddenCount) txt += ' · 已隐藏 ' + hiddenCount;
+    if (exiledCount) txt += ' · 已流放 ' + exiledCount;
     if (state.matchIds) txt += ' · 匹配 ' + state.matchIds.size;
     if (state.lastCheck) txt += ' · 检查 ' + fmtClock.format(new Date(state.lastCheck));
     metaEl.textContent = txt;
@@ -1206,7 +3684,7 @@
     state.recent.forEach(function (it) {
       if (!it || !it.id || seen.has(it.id)) return;
       var p = state.byId.get(it.id);
-      if (!p || p.hidden) return;
+      if (!p || p.hidden || p.exile) return;
       seen.add(it.id);
       items.push({ p: p, ts: it.ts });
     });
@@ -1266,7 +3744,8 @@
     if (extra && extra.p) params.set('p', extra.p);
     if (state.mode && state.mode !== 'run') params.set('mode', state.mode);
     var qs = params.toString();
-    return location.pathname + (qs ? '?' + qs : '');
+    // 批 10：保留 hash（#planet/<id> / #blackhole）—— 否则切模式 / 选中星球会把刷新恢复用的 hash 抹掉
+    return location.pathname + (qs ? '?' + qs : '') + (location.hash || '');
   }
 
   /* ---------- 选中 / 搜索 / 过滤 ---------- */
@@ -1274,7 +3753,7 @@
   function selectPlanet(id, opts) {
     opts = opts || {};
     var targetPlanet = state.byId.get(id);
-    if (targetPlanet && targetPlanet.hidden) return;
+    if (targetPlanet && (targetPlanet.hidden || targetPlanet.exile)) return;
     if (state.selected && state.selected !== id) {
       var pa = state.angles.get(state.selected);
       if (pa) {
@@ -1341,7 +3820,7 @@
 
     state.planets.forEach(function (p) {
       var hit = !matched || matched.has(p.id);
-      var vis = !p.hidden && !(state.onlyLit && p.tier === 'draft');
+      var vis = !p.hidden && !p.exile && !(state.onlyLit && p.tier === 'draft');
       var ref = state.rows.get(p.id);
       if (ref) {
         ref.tr.hidden = !(hit && vis);
@@ -1396,16 +3875,89 @@
 
   /* ---------- Toast / 启动器在线状态 ---------- */
 
-  function toast(text, ms) {
-    toastEl.textContent = text || '';
+  /* 批 9：toast 可带一个动作按钮（如「撤销」，8 秒） */
+  function toast(text, ms, action) {
+    toastEl.textContent = '';
+    toastEl.appendChild(el('span', '', text || ''));
+    var hasAct = !!(action && action.label && typeof action.fn === 'function');
+    if (hasAct) {
+      var actBtn = el('button', 'toast-act', action.label);
+      actBtn.type = 'button';
+      actBtn.addEventListener('click', function () {
+        if (toastEl._timer) { clearTimeout(toastEl._timer); toastEl._timer = 0; }
+        toastEl.classList.remove('show');
+        action.fn();
+      });
+      toastEl.appendChild(actBtn);
+    }
+    toastEl.classList.toggle('has-act', hasAct);
     toastEl.classList.add('show');
     if (toastEl._timer) clearTimeout(toastEl._timer);
-    toastEl._timer = setTimeout(function () { toastEl.classList.remove('show'); }, ms || 4200);
+    toastEl._timer = setTimeout(function () {
+      toastEl.classList.remove('show');
+      toastEl._timer = 0;
+    }, ms || 4200);
   }
 
   function paintLauncher(online) {
     launcherEl.classList.toggle('offline', !online);
     launcherTextEl.textContent = online ? '启动器在线' : '启动器离线';
+  }
+
+  /* ---------- 2026-12-24：手机端只读遥控与口令闸门 ---------- */
+
+  function applyRemoteMode() {
+    state.remote = true;
+    state.mode = 'run';
+    document.body.classList.add('is-remote');
+    syncCompactTop();
+    if (remoteBadgeEl) remoteBadgeEl.hidden = false;
+    if (dockHint) dockHint.textContent = '手机只读遥控：点星球看详情，再点「打开手机端」或「在电脑上打开」';
+    bhApplyAvailability();
+  }
+
+  function showGate() {
+    if (state.gateShown || !gateEl) return;
+    state.gateShown = true;
+    gateEl.hidden = false;
+    document.body.classList.add('has-gate');
+    var appEl = document.getElementById('app');
+    if (appEl && 'inert' in appEl) appEl.inert = true;   // 闸门显示时后面的页面不可聚焦、不可点
+    if (gateErrEl) gateErrEl.textContent = '';
+    setTimeout(function () {
+      if (gateCodeInput) gateCodeInput.focus();
+    }, 60);
+  }
+
+  function handleAuthRequired(data) {
+    if (data && data.authRequired) {
+      showGate();
+      return true;
+    }
+    return false;
+  }
+
+  function submitGate(ev) {
+    if (ev) ev.preventDefault();
+    var code = (gateCodeInput.value || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(code)) {
+      gateErrEl.textContent = '口令是 6 位数字：看电脑上「启动-太阳系.cmd」窗口里的「手机口令」那一行。';
+      gateCodeInput.focus();
+      return;
+    }
+    if (gateSubmitEl) gateSubmitEl.disabled = true;
+    postJson('/api/auth', { code: code }, 8000).then(function (data) {
+      if (gateSubmitEl) gateSubmitEl.disabled = false;
+      if (data && data.ok) {
+        location.reload();
+        return;
+      }
+      gateErrEl.textContent = (data && data.message) || '口令不对，再试一次。';
+      gateCodeInput.select();
+    }).catch(function () {
+      if (gateSubmitEl) gateSubmitEl.disabled = false;
+      gateErrEl.textContent = '连不上电脑上的启动器：确认「启动-太阳系.cmd」窗口还开着，手机和电脑在同一个 Wi-Fi。';
+    });
   }
 
   function showVersionBanner(text) {
@@ -1459,9 +4011,11 @@
   /* ---------- 刷新状态 ---------- */
 
   function refreshStatus() {
+    if (state.gateShown) return Promise.resolve(null);
     if (state.refreshing) return state.refreshing;
     state.refreshing = requestJson('/api/status', { cache: 'no-store' }, 6000)
       .then(function (data) {
+        if (data && data.authRequired) { showGate(); return null; }
         setLauncherOnline(true);
         state.runtime = data.runtime || {};
         state.jobs = data.jobs || {};
@@ -1521,7 +4075,7 @@
       var job = state.jobs[id];
       if (job && job.state === 'done' && (job.finished_at || 0) * 1000 >= rec.startedAt - 1500) {
         state.watching.delete(id);
-        toast(job.message || (job.ok ? '已打开' : '打开失败'), job.ok ? 3600 : 5200);
+        toast((state.remote ? '电脑：' : '') + (job.message || (job.ok ? '已打开' : '打开失败')), job.ok ? 3600 : 5200);
         return;
       }
       if (Date.now() > rec.deadline) {
@@ -1539,9 +4093,39 @@
 
   /* ---------- 打开中枢 / 卫星 ---------- */
 
+  /* 2026-12-25 批 8：手机端跳转入口 —— 把中枢 entry.url 里的 127.0.0.1 / localhost 换成手机当前访问太阳系用的主机，
+     例如手机从 192.168.1.20:8799 打开太阳系 → 某个中枢 http://192.168.1.20:8792/ */
+  function mobileUrlOf(p) {
+    var e = p && p.entry;
+    if (!e || !e.url) return '';
+    var u;
+    try { u = new URL(String(e.url), location.href); } catch (err) { return ''; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (/^https?:$/.test(location.protocol) && location.hostname) {
+      var h = u.hostname;
+      if (h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]') u.hostname = location.hostname;
+    }
+    return u.toString();
+  }
+
+  function mobileLinkEl(p, cls) {
+    var url = mobileUrlOf(p);
+    if (!url) return null;
+    var a = el('a', cls || 'btn', null);
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.setAttribute('aria-label', '在新窗口打开「' + p.name + '」手机端页面');
+    a.appendChild(document.createTextNode('打开手机端 '));
+    var arrow = el('span', 'ext-arrow', '↗');
+    arrow.setAttribute('aria-hidden', 'true');
+    a.appendChild(arrow);
+    return a;
+  }
+
   function openPlanet(id) {
     var p = state.byId.get(id);
-    if (!p || p.hidden) return;
+    if (!p || p.hidden || p.exile) return;
     if (p.tier === 'draft' || !p.entry) {
       toast('「' + p.name + '」未点亮：空目录或尚未启用');
       return;
@@ -1556,15 +4140,18 @@
       return;
     }
     selectPlanet(id, { push: true });
-    toast('正在打开「' + p.name + '」…', 8000);
+    toast((state.remote ? '正在让电脑打开「' : '正在打开「') + p.name + '」…', 8000);
     postJson('/api/open', { id: id }, 20000).then(function (data) {
       setLauncherOnline(true);
+      if (handleAuthRequired(data)) return;
       if (data && data.accepted) {
         watchJob(id);
         refreshStatus();
         return;
       }
-      toast(data.message || (data.ok ? '已打开' : '打开失败'), 3800);
+      var msg = data.message || (data.ok ? '已打开' : '打开失败');
+      if (state.remote && data.ok) msg = '已在电脑上打开「' + p.name + '」';
+      toast(msg, 3800);
       refreshStatus();
     }).catch(function () {
       setLauncherOnline(false);
@@ -1576,7 +4163,10 @@
     toast('正在打开卫星「' + (sat.name || sat.id) + '」…', 4000);
     postJson('/api/satellite', { id: planetId, satellite: sat.id }, 8000).then(function (data) {
       setLauncherOnline(true);
-      toast(data.message || (data.ok ? '已打开' : '打开失败'), 3600);
+      if (handleAuthRequired(data)) return;
+      var smsg = data.message || (data.ok ? '已打开' : '打开失败');
+      if (state.remote && data.ok) smsg = '已在电脑上打开卫星「' + (sat.name || sat.id) + '」';
+      toast(smsg, 3600);
     }).catch(function () {
       setLauncherOnline(false);
       toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
@@ -1586,13 +4176,47 @@
   /* ---------- 模式与点击路由 ---------- */
 
   function onPlanetClick(id) {
+    // 2026-12-24 拍板：触屏与手机遥控端先开详情抽屉，再点抽屉里的「打开」，防误触
+    if (state.remote || state.touchUi) {
+      selectPlanet(id, { push: true });
+      openDrawer({ type: 'preview', planetId: id });
+      return;
+    }
     if (state.mode === 'run') { openPlanet(id); return; }
     selectPlanet(id, { push: true });
-    if (state.mode === 'preview') openDrawer({ type: 'preview', planetId: id });
-    else openDrawer({ type: 'edit', planetId: id });
+    if (state.mode === 'preview') {
+      // 2026-12-24 批 7：预览模式双击星球＝进入星球视图（250ms 判定；单击＝开预览抽屉，延迟约 250ms）
+      if (state.pvClickTimer && state.pvClickId === id) {
+        clearTimeout(state.pvClickTimer);
+        state.pvClickTimer = 0;
+        state.pvClickId = null;
+        pvOpen(id);
+        return;
+      }
+      if (state.pvClickTimer) {   // 上一次单击还没结算：先把它的抽屉开出来
+        clearTimeout(state.pvClickTimer);
+        var prevId = state.pvClickId;
+        state.pvClickTimer = 0;
+        state.pvClickId = null;
+        if (prevId) openDrawer({ type: 'preview', planetId: prevId });
+      }
+      state.pvClickId = id;
+      state.pvClickTimer = setTimeout(function () {
+        state.pvClickTimer = 0;
+        state.pvClickId = null;
+        openDrawer({ type: 'preview', planetId: id });
+      }, 250);
+      return;
+    }
+    openDrawer({ type: 'edit', planetId: id });
   }
 
   function onSatelliteClick(planetId, sat) {
+    if (state.remote || state.touchUi) {
+      selectPlanet(planetId, { push: true });
+      openDrawer({ type: 'satellite', planetId: planetId, satId: sat.id });
+      return;
+    }
     if (state.mode === 'run') { openSatellite(planetId, sat); return; }
     selectPlanet(planetId, { push: true });
     if (state.mode === 'preview') openDrawer({ type: 'satellite', planetId: planetId, satId: sat.id });
@@ -1601,7 +4225,8 @@
 
   function openSunDblclick() {
     postJson('/api/open', { id: 'sun', action: 'dblclick' }, 8000).then(function (data) {
-      if (data && data.ok) { toast(data.message || '已打开文档库', 2800); return; }
+      if (handleAuthRequired(data)) return;
+      if (data && data.ok) { toast((state.remote ? '电脑：' : '') + (data.message || '已打开文档库'), 2800); return; }
       toast((data && data.message) || '打开文档库失败', 3600);
     }).catch(function () {
       setLauncherOnline(false);
@@ -1610,11 +4235,19 @@
   }
 
   function openSettings() {
+    if (state.remote) {
+      toast('手机端只读：中枢设置请在电脑上做', 2800);
+      return;
+    }
     openDrawer({ type: 'settings' });
   }
 
   function setMode(mode) {
     if (!MODE_HINT[mode] || state.mode === mode) return;
+    if (state.remote && mode !== 'run') {
+      toast('手机端只读：编辑与预览请在电脑上做', 2800);
+      return;
+    }
     state.mode = mode;
     var btns = dockEl.querySelectorAll('.dock-btn');
     Array.prototype.forEach.call(btns, function (b) {
@@ -1786,21 +4419,29 @@
       if (p.entry && p.entry.vault) entryText += ' · 库名「' + p.entry.vault + '」';
     }
     addInfo(card, '入口', entryText);
-    addInfo(card, '目录', p.path || '（未配置）', true);
+    addInfo(card, '目录', p.path || (state.remote ? '（手机端不显示路径）' : '（未配置）'), true);
     if (p.note) addInfo(card, '说明', p.note);
     body.appendChild(card);
 
     var actions = el('div', 'drawer-actions');
-    var openBtn = el('button', 'btn btn-primary', '打开');
+    var openBtn = el('button', 'btn btn-primary', state.remote ? '在电脑上打开' : '打开');
     openBtn.type = 'button';
     var dead = p.tier === 'draft' || !p.entry || p.entry.type === 'unknown';
     if (dead) { openBtn.disabled = true; openBtn.title = '未点亮或入口未核对，不能打开'; }
     openBtn.addEventListener('click', function () { openPlanet(p.id); });
     actions.appendChild(openBtn);
-    var editBtn = el('button', 'btn', '编辑这颗星球');
-    editBtn.type = 'button';
-    editBtn.addEventListener('click', function () { setMode('edit'); openDrawer({ type: 'edit', planetId: p.id }); });
-    actions.appendChild(editBtn);
+    if (!state.remote) {
+      var editBtn = el('button', 'btn', '编辑这颗星球');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', function () { setMode('edit'); openDrawer({ type: 'edit', planetId: p.id }); });
+      actions.appendChild(editBtn);
+    }
+    var pvBtn = el('button', 'btn btn-primary', '进入星球 →');   // 2026-12-24 批 7：星球视图入口
+    pvBtn.type = 'button';
+    pvBtn.addEventListener('click', function () { pvOpen(p.id); });
+    actions.appendChild(pvBtn);
+    var mobA = state.remote ? mobileLinkEl(p, 'btn') : null;      // 2026-12-25 批 8：手机端直达该中枢的手机端页面
+    if (mobA) actions.appendChild(mobA);
     body.appendChild(actions);
 
     var sats = p.satellites || [];
@@ -1835,37 +4476,44 @@
     body.appendChild(back);
 
     var card = el('div', 'info-card');
-    var countEl = addInfo(card, '内容', '读取中…');
-    addInfo(card, '路径', sat.path || '（未配置）', true);
+    var countEl = addInfo(card, '内容', state.remote ? '手机端不读取' : '读取中…');
+    addInfo(card, '路径', sat.path || (state.remote ? '（手机端不显示路径）' : '（未配置）'), true);
     if (sat.note) addInfo(card, '说明', sat.note);
     body.appendChild(card);
 
     var actions = el('div', 'drawer-actions');
-    var openBtn = el('button', 'btn btn-primary', '打开');
+    var openBtn = el('button', 'btn btn-primary', state.remote ? '在电脑上打开' : '打开');
     openBtn.type = 'button';
     openBtn.addEventListener('click', function () { openSatellite(p.id, sat); });
     actions.appendChild(openBtn);
-    var revealBtn = el('button', 'btn', '打开所在位置');
-    revealBtn.type = 'button';
-    revealBtn.addEventListener('click', function () {
-      postJson('/api/satellite/reveal', { id: p.id, satellite: sat.id }, 6000).then(function (data) {
-        setLauncherOnline(true);
-        toast((data && data.message) || (data && data.ok ? '已定位' : '定位失败'), 3200);
-      }).catch(function () {
-        setLauncherOnline(false);
-        toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
+    if (!state.remote) {
+      var revealBtn = el('button', 'btn', '打开所在位置');
+      revealBtn.type = 'button';
+      revealBtn.addEventListener('click', function () {
+        postJson('/api/satellite/reveal', { id: p.id, satellite: sat.id }, 6000).then(function (data) {
+          if (handleAuthRequired(data)) return;
+          setLauncherOnline(true);
+          toast((data && data.message) || (data && data.ok ? '已定位' : '定位失败'), 3200);
+        }).catch(function () {
+          setLauncherOnline(false);
+          toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
+        });
       });
-    });
-    actions.appendChild(revealBtn);
-    var editBtn = el('button', 'btn', '编辑子模块');
-    editBtn.type = 'button';
-    editBtn.addEventListener('click', function () { setMode('edit'); openDrawer({ type: 'edit', planetId: p.id, focusSat: sat.id }); });
-    actions.appendChild(editBtn);
+      actions.appendChild(revealBtn);
+      var editBtn = el('button', 'btn', '编辑子模块');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', function () { setMode('edit'); openDrawer({ type: 'edit', planetId: p.id, focusSat: sat.id }); });
+      actions.appendChild(editBtn);
+    }
     body.appendChild(actions);
 
     var contents = el('div', 'sat-contents');
-    contents.appendChild(el('p', 'drawer-empty', '读取目录内容…'));
     body.appendChild(contents);
+    if (state.remote) {
+      contents.appendChild(el('p', 'drawer-empty', '手机端只读：目录内容请在电脑上查看'));
+      return;
+    }
+    contents.appendChild(el('p', 'drawer-empty', '读取目录内容…'));
 
     postJson('/api/satellite/list', { id: p.id, satellite: sat.id }, 8000).then(function (data) {
       contents.textContent = '';
@@ -1912,39 +4560,26 @@
     });
   }
 
-  function confirmDelete(host, pid, name, after) {
-    if (host.querySelector('.confirm-box')) return;
-    var box = el('div', 'confirm-box');
-    box.setAttribute('role', 'group');
-    box.setAttribute('aria-label', '确认删除 ' + name);
-    box.appendChild(el('p', 'confirm-text', '删除「' + name + '」？只从 planets.json 移除，磁盘目录不会动。'));
-    var okBtn = el('button', 'mini-btn mini-danger', '确认删除');
-    okBtn.type = 'button';
-    okBtn.addEventListener('click', function () {
-      okBtn.disabled = true;
-      postJson('/api/edit/delete', { id: pid }, 10000).then(function (data) {
-        setLauncherOnline(true);
-        if (!data || !data.ok) {
-          toast((data && data.message) || '删除失败', 4200);
-          okBtn.disabled = false;
-          return;
-        }
-        toast(data.message || '已删除', 3200);
-        applyConfig(data.config);
-        if (state.drawer && state.drawer.planetId === pid) closeDrawer();
-        if (after) after();
-      }).catch(function () {
-        okBtn.disabled = false;
-        setLauncherOnline(false);
-        toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
+  /* 批 10：删除＝移入黑洞世界（回收站，可恢复）；不再弹确认框，改成 toast「撤销」8 秒 */
+  function softDeletePlanet(pid, name, after) {
+    postJson('/api/edit/delete', { id: pid }, 10000).then(function (data) {
+      setLauncherOnline(true);
+      if (!data || !data.ok) {
+        toast((data && data.message) || '删除失败', 4600);
+        return;
+      }
+      applyConfigTweened(data.config);
+      if (state.drawer && state.drawer.planetId === pid) closeDrawer();
+      if (state.bh.view) renderBhWorld();
+      toast('「' + name + '」已移入黑洞世界（回收站）', 8000, {
+        label: '撤销',
+        fn: function () { bhRestoreKey(data.key, true); }
       });
+      if (after) after();
+    }).catch(function () {
+      setLauncherOnline(false);
+      toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
     });
-    var cancelBtn = el('button', 'mini-btn', '取消');
-    cancelBtn.type = 'button';
-    cancelBtn.addEventListener('click', function () { box.remove(); });
-    box.appendChild(okBtn);
-    box.appendChild(cancelBtn);
-    host.appendChild(box);
   }
 
   function setPlanetFlag(pid, patch, after) {
@@ -2087,7 +4722,7 @@
     var sysForm = el('div', 'sys-form');
     var titleIn = textInput('sys-title', sysCfg.title || '太阳系', '例如：太阳系 / 快乐星球（最多 24 字）', 24);
     titleIn.setAttribute('aria-label', '星系名称');
-    var subIn = textInput('sys-subtitle', sysCfg.subtitle || (state.cfg && state.cfg.label) || '', '例如：这台机器（最多 24 字）', 24);
+    var subIn = textInput('sys-subtitle', sysCfg.subtitle || (state.cfg && state.cfg.label) || '', '例如：家用机（最多 24 字）', 24);
     subIn.setAttribute('aria-label', '副标题（机器名）');
     sysForm.appendChild(makeField('名称（左上标题 + 网页标题）', titleIn));
     sysForm.appendChild(makeField('副标题（机器名）', subIn));
@@ -2170,10 +4805,10 @@
     }
     actions.appendChild(newBtn);
     body.appendChild(actions);
-    body.appendChild(el('p', 'drawer-hint', '删除只从配置移除，磁盘目录不会动；每次写入前自动备份到 _backups。'));
+    body.appendChild(el('p', 'drawer-hint', '删除＝移入黑洞世界（回收站，可恢复）；磁盘目录不会动；每次写入前自动备份到 _backups。'));
 
     var list = el('div', 'mgmt-list');
-    state.planets.slice().sort(function (a, b) { return (a.orbit || 0) - (b.orbit || 0); }).forEach(function (p) {
+    state.planets.filter(function (p) { return !p.exile; }).slice().sort(function (a, b) { return (a.orbit || 0) - (b.orbit || 0); }).forEach(function (p) {
       var row = el('div', 'mgmt-row' + (p.hidden ? ' is-hidden' : ''));
       var dot = el('span', 'dot');
       dot.style.background = planetColor(p);
@@ -2216,12 +4851,14 @@
       if (p.locked) { delBtn.disabled = true; delBtn.title = '已锁定：先解锁再删除'; }
       delBtn.addEventListener('click', function () {
         if (p.locked) return;
-        confirmDelete(row, p.id, p.name, function () { renderSettings(); });
+        softDeletePlanet(p.id, p.name, function () { renderSettings(); });
       });
       row.appendChild(delBtn);
       list.appendChild(row);
     });
     body.appendChild(list);
+
+    body.appendChild(el('p', 'drawer-hint', '左下角黑洞：鼠标移到星图最下方浮现，双击进入黑洞世界——回收站（丢入 / 删除）与流放区（流放）都在那里恢复。'));
     body.appendChild(buildMetricSection());
   }
 
@@ -2359,7 +4996,7 @@
     var std = tiers.standard || {};
     var top = 0.6;
     state.planets.forEach(function (p) {
-      if (!isKuiper(p) && typeof p.orbit === 'number' && p.orbit > top) top = p.orbit;
+      if (!isKuiper(p) && !p.exile && typeof p.orbit === 'number' && p.orbit > top) top = p.orbit;
     });
     return {
       id: '',
@@ -2576,7 +5213,7 @@
       delPlanet.type = 'button';
       delPlanet.addEventListener('click', function () {
         delPlanet.hidden = true;
-        confirmDelete(dangerRow, draft.id, draft.name || draft.id, function () { closeDrawer(); });
+        softDeletePlanet(draft.id, draft.name || draft.id, function () { closeDrawer(); });
       });
       dangerRow.appendChild(delPlanet);
       body.appendChild(dangerRow);
@@ -2671,23 +5308,70 @@
     btnList.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
+  /* 2026-12-24 批 6（R12）：手机顶栏折叠 —— ⋯ 面板开关 + compact-top 判定 */
+  function openMorePanel(open) {
+    if (!morePanelEl || !moreBtn) return;
+    morePanelEl.hidden = !open;
+    moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function closeMorePanel() { openMorePanel(false); }
+
+  function syncCompactTop() {
+    var narrow = false;
+    try { narrow = window.matchMedia('(max-width: 620px)').matches; } catch (e) { narrow = false; }
+    var on = !!(state.remote || narrow);
+    document.body.classList.toggle('compact-top', on);
+    if (!on) closeMorePanel();
+  }
+
   function setGravity(on) {
     state.gravity = on;
     chkGravity.checked = on;
+    if (moreGravity) moreGravity.checked = on;
     layers.gravity.style.display = on ? '' : 'none';
     sky.classList.toggle('gravity-on', !!on);
     legendEl.hidden = !on;
   }
 
-  /* 柯伊伯带：默认不渲染，图例开关状态存 localStorage */
-  function setKuiper(on) {
-    state.kuiperOn = !!on;
-    try { window.localStorage.setItem(KUIPER_KEY, on ? '1' : '0'); } catch (e) { /* 隐私模式禁用 storage 时忽略 */ }
-    if (chkKuiper) chkKuiper.checked = !!on;
+  /* 2026-12-25 批 8：按当前开关重建地图；buildSky 会重建引力线层（display 置回 none），
+     所以重建后必须按 state.gravity 重新应用 —— 修「勾着引力线开关柯伊伯带后引力线失效」 */
+  function kuiperRebuild() {
+    if (state.kuiperTimer) { clearTimeout(state.kuiperTimer); state.kuiperTimer = 0; }
     computeOrbitLayout();
     buildSky();
     fitViewBox();
+    setGravity(state.gravity);
     if (state.selected) selectPlanet(state.selected, { push: false });
+  }
+
+  /* 柯伊伯带：默认不渲染，图例开关状态存 localStorage；批 8：开启渐次淡入、关闭先淡出再重建 */
+  function setKuiper(on) {
+    on = !!on;
+    try { window.localStorage.setItem(KUIPER_KEY, on ? '1' : '0'); } catch (e) { /* 隐私模式禁用 storage 时忽略 */ }
+    if (chkKuiper) chkKuiper.checked = on;
+    if (moreKuiper) moreKuiper.checked = on;
+    if (state.kuiperTimer) { clearTimeout(state.kuiperTimer); state.kuiperTimer = 0; }
+    // 关闭：先让柯伊伯带与带内星球淡出 260ms，再重建（减少动态效果时直接切）
+    if (!on && state.kuiperOn && !state.reduced && layers.kuiper && layers.kuiper.childElementCount) {
+      state.kuiperOn = false;
+      layers.kuiper.classList.add('kuiper-out');
+      Array.prototype.forEach.call(sky.querySelectorAll('.planet.in-kuiper'), function (g) { g.classList.add('kuiper-out'); });
+      state.kuiperTimer = setTimeout(function () {
+        state.kuiperTimer = 0;
+        kuiperRebuild();
+      }, 260);
+      return;
+    }
+    state.kuiperOn = on;
+    kuiperRebuild();
+    if (on && !state.reduced && layers.kuiper) {
+      layers.kuiper.classList.add('kuiper-in');
+      Array.prototype.forEach.call(sky.querySelectorAll('.planet.in-kuiper'), function (g, i) {
+        g.classList.add('kuiper-in');
+        g.style.animationDelay = (0.04 + i * 0.025).toFixed(3) + 's';
+      });
+    }
   }
 
   /* ---------- 初始化 ---------- */
@@ -2706,6 +5390,7 @@
   }
 
   function initListeners() {
+    if (gateForm) gateForm.addEventListener('submit', submitGate);
     dockEl.addEventListener('click', function (ev) {
       var btn = ev.target && ev.target.closest ? ev.target.closest('.dock-btn') : null;
       if (btn) setMode(btn.getAttribute('data-mode'));
@@ -2715,13 +5400,18 @@
       openDrawer({ type: 'new' });
     });
     $('btn-detail-close').addEventListener('click', closeDrawer);
-    if (btnNarrowView) {
-      btnNarrowView.addEventListener('click', function () {
-        var on = document.body.classList.toggle('narrow-list');
+    var toggleNarrowList = function () {
+      var on = document.body.classList.toggle('narrow-list');
+      if (btnNarrowView) {
         btnNarrowView.setAttribute('aria-pressed', on ? 'true' : 'false');
         btnNarrowView.textContent = on ? '回到星图' : '全屏列表';
-      });
-    }
+      }
+      if (moreNarrow) {
+        moreNarrow.setAttribute('aria-pressed', on ? 'true' : 'false');
+        moreNarrow.textContent = on ? '回到星图' : '全屏列表';
+      }
+    };
+    if (btnNarrowView) btnNarrowView.addEventListener('click', toggleNarrowList);
 
     btnList.addEventListener('click', function () {
       var willOpen = panelEl.hidden;
@@ -2729,21 +5419,72 @@
       if (willOpen && window.matchMedia('(min-width: 901px)').matches) searchEl.focus();
     });
 
-    btnRefresh.addEventListener('click', function () {
-      btnRefresh.disabled = true;
-      btnRefresh.textContent = '刷新中…';
+    var doRefresh = function (btn) {
+      if (!btn || btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = '刷新中…';
       refreshStatus().then(function () {
-        btnRefresh.disabled = false;
-        btnRefresh.textContent = '刷新状态';
+        btn.disabled = false;
+        btn.textContent = '刷新状态';
       });
+    };
+    btnRefresh.addEventListener('click', function () { doRefresh(btnRefresh); });
+    if (moreRefresh) moreRefresh.addEventListener('click', function () { doRefresh(moreRefresh); });
+    if (moreGravity) moreGravity.addEventListener('change', function () { setGravity(moreGravity.checked); });
+    if (moreKuiper) moreKuiper.addEventListener('change', function () { setKuiper(moreKuiper.checked); });
+    if (moreList) moreList.addEventListener('click', function () {
+      setPanel(true);
+      closeMorePanel();
     });
+    if (moreNarrow) moreNarrow.addEventListener('click', function () {
+      toggleNarrowList();
+      closeMorePanel();
+    });
+    if (moreBtn) moreBtn.addEventListener('click', function () { openMorePanel(!!morePanelEl && morePanelEl.hidden); });
+    document.addEventListener('pointerdown', function (ev) {
+      if (!morePanelEl || morePanelEl.hidden) return;
+      if (ev.target && ev.target.closest && ev.target.closest('.top-more, .more-panel')) return;
+      closeMorePanel();
+    }, true);
+    if (window.matchMedia) {
+      var mqCompact = window.matchMedia('(max-width: 620px)');
+      if (mqCompact.addEventListener) mqCompact.addEventListener('change', syncCompactTop);
+      else if (mqCompact.addListener) mqCompact.addListener(syncCompactTop);
+    }
+    syncCompactTop();
 
     chkGravity.addEventListener('change', function () {
       setGravity(chkGravity.checked);
     });
     if (chkKuiper) chkKuiper.addEventListener('change', function () { setKuiper(chkKuiper.checked); });
-    if (zoomRangeEl) {
-      zoomRangeEl.addEventListener('input', function () { setZoom(Number(zoomRangeEl.value) / 100); });
+    if (zoomTrackEl) {
+      var zoomDragId = null;
+      var zoomDragEnd = function (ev) {
+        if (zoomDragId !== ev.pointerId) return;
+        zoomDragId = null;
+        zoomTrackEl.classList.remove('is-dragging');
+        try { zoomTrackEl.releasePointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+      };
+      zoomTrackEl.addEventListener('pointerdown', function (ev) {
+        if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+        ev.preventDefault();
+        zoomDragId = ev.pointerId;
+        zoomTrackEl.classList.add('is-dragging');
+        try { zoomTrackEl.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+        zoomFromSliderY(ev.clientY);
+      });
+      zoomTrackEl.addEventListener('pointermove', function (ev) {
+        if (zoomDragId !== ev.pointerId) return;
+        ev.preventDefault();
+        zoomFromSliderY(ev.clientY);
+      });
+      zoomTrackEl.addEventListener('pointerup', zoomDragEnd);
+      zoomTrackEl.addEventListener('pointercancel', zoomDragEnd);
+      zoomTrackEl.addEventListener('keydown', function (ev) {
+        var k = ev.key;
+        if (k === 'ArrowUp' || k === 'ArrowRight') { ev.preventDefault(); setZoom(state.view.zoom + 0.05); }
+        else if (k === 'ArrowDown' || k === 'ArrowLeft') { ev.preventDefault(); setZoom(state.view.zoom - 0.05); }
+      });
     }
     $('btn-zoom-in').addEventListener('click', function () { setZoom(state.view.zoom * 1.2); });
     $('btn-zoom-out').addEventListener('click', function () { setZoom(state.view.zoom / 1.2); });
@@ -2766,7 +5507,9 @@
     });
     if (toolBarEl) {
       var homeBtn = $('btn-tool-home');
-      if (homeBtn) homeBtn.addEventListener('click', resetView);
+      if (homeBtn) homeBtn.addEventListener('click', function () {
+        if (state.planetView) pvResetView(); else resetView();
+      });
       toolBtns = Array.prototype.slice.call(toolBarEl.querySelectorAll('.tool-btn[data-tool]'));
       toolBtns.forEach(function (b) {
         b.addEventListener('click', function () { setTool(b.getAttribute('data-tool')); });
@@ -2788,8 +5531,42 @@
     stage.addEventListener('pointerup', onStagePanEnd);
     stage.addEventListener('pointercancel', onStagePanEnd);
     stage.addEventListener('lostpointercapture', onStagePanEnd);   // 拖动中指针被系统抢走时也能收尾
+    /* 批 9：编辑模式拖拽改轨（阈值 / 指针捕获 / 取消 / 落位）；点别处关掉流放确认条 */
+    stage.addEventListener('pointerdown', function (ev) {
+      if (state.dropBox && !(ev.target && ev.target.closest && ev.target.closest('.stage-confirm'))) closeDropConfirm();   // 批 10
+      if (state.exileBox && !(ev.target && ev.target.closest && ev.target.closest('.stage-confirm'))) closeExileConfirm();
+    });
+    stage.addEventListener('pointermove', onPlanetDragMove);
+    stage.addEventListener('pointerup', function (ev) { onPlanetDragEnd(ev, false); });
+    stage.addEventListener('pointercancel', function (ev) { onPlanetDragEnd(ev, true); });
+    stage.addEventListener('lostpointercapture', function (ev) { onPlanetDragEnd(ev, true); });
     stage.addEventListener('click', onStageClickCapture, true);
     stage.addEventListener('dblclick', onStageDblClickCapture, true);
+
+    /* 批 10：黑洞入口（左下角）—— 鼠标单击不动作、双击进入；键盘 Tab 聚焦 + Enter / 空格进入 */
+    if (bhDockEl) {
+      bhDockEl.addEventListener('click', function (ev) {
+        if (ev.detail === 0) bhOpen();
+      });
+      bhDockEl.addEventListener('dblclick', function (ev) { ev.preventDefault(); bhOpen(); });
+      bhDockEl.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); bhOpen(); }
+      });
+    }
+    /* 批 10：黑洞世界的返回 / 标签页（左右方向键切换）/ 清空回收站 */
+    if (bhBackBtn) bhBackBtn.addEventListener('click', function () { bhClose(); });
+    if (bhEmptyBtn) bhEmptyBtn.addEventListener('click', bhEmptyConfirm);
+    if (bhTabTrash && bhTabExile) {
+      [bhTabTrash, bhTabExile].forEach(function (t, i) {
+        t.addEventListener('click', function () { bhSetTab(i === 0 ? 'trash' : 'exile'); });
+        t.addEventListener('keydown', function (ev) {
+          if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft' || ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            bhSetTab(i === 0 ? 'exile' : 'trash');
+          }
+        });
+      });
+    }
 
     chkOnlyLit.addEventListener('change', function () {
       state.onlyLit = chkOnlyLit.checked;
@@ -2829,7 +5606,13 @@
     });
 
     document.addEventListener('keydown', function (ev) {
+      if (state.bh.view) { bhOnKey(ev); return; }       // 批 10：黑洞世界（Esc 返回太阳系）
+      if (state.planetView) { pvOnKey(ev); return; }   // 2026-12-24 批 7：星球视图键盘分支排在现有 Esc 处理之前
+      if (ev.key === 'Escape' && state.drag && state.drag.active) { ev.preventDefault(); cancelPlanetDrag(); return; }   // 批 9：Esc 取消拖拽
+      if (ev.key === 'Escape' && state.exileBox) { ev.preventDefault(); closeExileConfirm(); return; }                  // 批 9：Esc 关流放确认条
+      if (ev.key === 'Escape' && state.dropBox) { ev.preventDefault(); closeDropConfirm(); return; }                    // 批 10：Esc 关丢入确认条
       if (ev.key === 'Escape') {
+        if (morePanelEl && !morePanelEl.hidden) { closeMorePanel(); return; }
         if (state.drawer) { closeDrawer(); return; }
         if (!panelEl.hidden) setPanel(false);
         return;
@@ -2860,17 +5643,63 @@
     });
 
     stage.addEventListener('pointermove', function (ev) {
+      if (ev.pointerType === 'touch') return;
       if (state.tipFor) placeTip(ev.clientX, ev.clientY);
+      bhDockHotCheck(ev.clientX, ev.clientY);     // 批 10：指针到最下方 → 黑洞滑入
     });
 
     document.addEventListener('visibilitychange', function () {
+      if (state.bh.view) return;          // 批 10：黑洞世界开着时不跑主图 rAF
+      if (state.planetView) {
+        if (document.hidden) pvStopLoop(); else pvStartLoop();
+        return;
+      }
       if (document.hidden) stopLoop();
       else startLoop();
     });
 
+    /* 2026-12-24 批 7：星球视图 —— 视角交互（中键拖 / 手形左键拖 / 触屏单指）+ 滚轮 + 按钮 */
+    if (pvEl) {
+      pvEl.addEventListener('pointerdown', pvPointerDown);
+      pvEl.addEventListener('pointermove', pvPointerMove);
+      pvEl.addEventListener('pointerup', function (ev) { pvPointerEnd(ev, false); });
+      pvEl.addEventListener('pointercancel', function (ev) { pvPointerEnd(ev, true); });
+      pvEl.addEventListener('lostpointercapture', function (ev) { pvPointerEnd(ev, false); });
+      pvEl.addEventListener('wheel', pvOnWheel, { passive: false });
+      if (pvBackBtn) pvBackBtn.addEventListener('click', pvClose);
+      if (pvResetBtn) pvResetBtn.addEventListener('click', pvResetView);
+      if (pvSpinBtn) pvSpinBtn.addEventListener('click', function () {
+        var pv = state.planetView;
+        if (!pv) return;
+        pv.autoSpin = pv.autoSpin === false;
+        pvSpinBtn.setAttribute('aria-pressed', pv.autoSpin ? 'true' : 'false');
+      });
+      if (pvOpenBtn) pvOpenBtn.addEventListener('click', function () {
+        if (state.planetView) openPlanet(state.planetView.id);
+      });
+      if (pvGlobeEl) pvGlobeEl.addEventListener('dblclick', function (ev) {
+        if (ev.target && ev.target.closest && ev.target.closest('.pv-marker')) return;
+        pvResetView();
+      });
+      window.addEventListener('resize', function () {
+        if (!state.planetView) return;
+        pvLayout(state.planetView, false);
+        if (state.reduced) pvDraw(state.planetView);
+      });
+      window.addEventListener('popstate', function () {   // 手机系统返回键 / 手势 → 退出星球视图
+        if (state.bh.view) { bhClose(true); return; }     // 批 10：浏览器后退也退出黑洞世界
+        if (state.planetView) { pvPushed = false; pvClose(); }
+      });
+    }
+
     var mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     var onMq = function () {
       state.reduced = mq.matches;
+      if (state.planetView) {
+        if (state.reduced) { pvStopLoop(); pvDraw(state.planetView); }
+        else pvStartLoop();
+        return;
+      }
       if (state.reduced) stopLoop();
       startLoop();
     };
@@ -2923,6 +5752,7 @@
     if (kuiperLabelEl) {
       var kuiperCount = visPlanets().filter(function (p) { return isKuiper(p); }).length;
       kuiperLabelEl.textContent = '柯伊伯带（' + kuiperCount + '）';
+      if (moreKuiperLabel) moreKuiperLabel.textContent = '柯伊伯带（' + kuiperCount + '）';
     }
     if (chkKuiper) chkKuiper.checked = !!state.kuiperOn;
     computeOrbitLayout();
@@ -2936,7 +5766,7 @@
     updateMeta();
     setGravity(state.gravity);
     if (state.selected) {
-      if (!state.byId.has(state.selected) || state.byId.get(state.selected).hidden) {
+      if (!state.byId.has(state.selected) || state.byId.get(state.selected).hidden || state.byId.get(state.selected).exile) {
         state.selected = null;
         currentEl.hidden = true;
       } else {
@@ -2950,6 +5780,7 @@
       }
     }
     applyFilters();
+    if (state.bh && state.bh.view) renderBhWorld();     // 批 10
   }
 
   function init(cfg, runtime, jobs, recent, metrics) {
@@ -2965,11 +5796,22 @@
     var wantMode = params.get('mode');
     if (wantMode && MODE_HINT[wantMode] && wantMode !== 'run') setMode(wantMode);
     var pid = params.get('p');
-    if (pid && state.byId.has(pid) && !state.byId.get(pid).hidden) {
+    if (pid && state.byId.has(pid) && !state.byId.get(pid).hidden && !state.byId.get(pid).exile) {
       selectPlanet(pid, { push: false, scroll: true });
       if (state.mode === 'preview') openDrawer({ type: 'preview', planetId: pid });
       else if (state.mode === 'edit') openDrawer({ type: 'edit', planetId: pid });
     }
+    // 批 8：刷新 / 直接打开 #planet/<id> 时恢复星球视图
+    var hm = /^#planet\/(.+)$/.exec(location.hash || '');
+    if (hm) {
+      var hid = '';
+      try { hid = decodeURIComponent(hm[1]); } catch (e) { hid = hm[1]; }
+      var hp = state.byId.get(hid);
+      if (hp && !hp.hidden) pvOpen(hid, true);
+      else { try { history.replaceState(null, '', location.pathname + location.search); } catch (e2) { /* 忽略 */ } }
+    }
+    // 批 10：刷新 / 直接打开 #blackhole 时恢复黑洞世界
+    if (location.hash === '#blackhole' && !state.remote && !state.touchUi && !state.planetView) bhOpen(true);
 
     setInterval(function () {
       if (!document.hidden) refreshStatus();
@@ -3001,6 +5843,14 @@
     verBannerEl = $('ver-banner');
     appVerEl = $('app-ver');
     if (appVerEl) appVerEl.textContent = VERSION_LABEL;
+    gateEl = $('gate');
+    gateForm = $('gate-form');
+    gateCodeInput = $('gate-code');
+    gateErrEl = $('gate-err');
+    gateSubmitEl = $('gate-submit');
+    remoteBadgeEl = $('remote-badge');
+    try { state.touchUi = window.matchMedia('(pointer: coarse)').matches; } catch (e) { state.touchUi = false; }
+    bhApplyAvailability();     // 批 10：触屏没有 hover → 黑洞入口不显示
     drawerEl = $('detail-panel');
     drawerTitle = $('detail-title');
     drawerSub = $('detail-sub');
@@ -3010,13 +5860,59 @@
     btnNewPlanet = $('btn-new-planet');
     btnNarrowView = $('btn-narrow-view');
     toolBarEl = $('tool-bar');
+    dragHintEl = $('drag-hint');
+    bhDockEl = $('bh-dock');
+    bhWorldEl = $('bh-world');
+    bhListEl = $('bh-list');
+    bhBlankEl = $('bh-blank');
+    bhCountTrash = $('bh-count-trash');
+    bhCountExile = $('bh-count-exile');
+    bhTabTrash = $('bh-tab-trash');
+    bhTabExile = $('bh-tab-exile');
+    bhEmptyBtn = $('bh-empty-btn');
+    bhBackBtn = $('bh-back');
     chkKuiper = $('chk-kuiper');
     kuiperLabelEl = $('kuiper-label');
-    zoomRangeEl = $('zoom-range');
+    zoomTrackEl = $('zoom-track');
+    zoomThumbEl = $('zoom-thumb');
     zoomValEl = $('zoom-val');
+    moreBtn = $('btn-more');
+    morePanelEl = $('more-panel');
+    moreGravity = $('more-gravity');
+    moreKuiper = $('more-kuiper');
+    moreKuiperLabel = $('more-kuiper-label');
+    moreRefresh = $('more-refresh');
+    moreList = $('more-list');
+    moreNarrow = $('more-narrow');
+    moreVer = $('more-ver');
+    pvEl = $('planet-view');
+    pvGlobeEl = $('pv-globe');
+    pvCanvas = $('pv-gl');
+    pvSvgEl = $('pv-svg');
+    pvNameEl = $('pv-name');
+    pvSubEl = $('pv-sub');
+    pvHintEl = $('pv-hint');
+    pvNoglEl = $('pv-nogl');
+    pvOpenBtn = $('pv-open');
+    pvResetBtn = $('pv-reset');
+    pvBackBtn = $('pv-back');
+    pvSpinBtn = $('pv-spin');
+    pvSkyEl = $('pv-sky');
+    pvGlowEl = $('pv-glow');
+    pvRingSvg = $('pv-ring');
+    pvRingBackEl = $('pv-ring-back');
+    pvRingFrontEl = $('pv-ring-front');
+    pvRingFrontPoly = $('pv-ring-front-poly');
+    pvRingBackPoly = $('pv-ring-back-poly');
+    pvMobileEl = $('pv-mobile');
+    pvSatsSvg = $('pv-sats');
+    pvMarkersEl = $('pv-markers');
+    pvResEl = $('pv-res');
+    pvTipEl = $('pv-tip');
     try { state.kuiperOn = window.localStorage.getItem(KUIPER_KEY) === '1'; } catch (e) { state.kuiperOn = false; }
     try { state.toolbarOn = window.localStorage.getItem(TOOLBAR_KEY) === '1'; } catch (e) { state.toolbarOn = false; }
     if (toolBarEl) toolBarEl.hidden = !state.toolbarOn;
+    if (moreVer) moreVer.textContent = VERSION_LABEL;
     document.body.classList.toggle('has-panel', !panelEl.hidden);
 
     initListeners();
@@ -3024,7 +5920,9 @@
     checkVersion();
     requestJson('/api/state', { cache: 'no-store' }, 8000)
       .then(function (data) {
+        if (handleAuthRequired(data)) return;
         if (!data || !data.config) throw new Error('bad state');
+        if (data.remote) applyRemoteMode();
         setLauncherOnline(true);
         state.lastCheck = Date.parse(data.now) || Date.now();
         init(data.config, data.runtime, data.jobs, data.recent, data.metrics);
