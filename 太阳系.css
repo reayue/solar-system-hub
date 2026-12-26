@@ -15,6 +15,7 @@
   --bad: #f87171;
   --draft: #6b7280;
   --focus: #93c5fd;
+  --pv-sat-dot: 16px;
 }
 
 * { box-sizing: border-box; }
@@ -284,6 +285,14 @@ a.btn { display: inline-flex; align-items: center; gap: 4px; text-decoration: no
 }
 @keyframes planet-spin {
   to { transform: rotate(360deg); }
+}
+
+/* 2026-12-25 批 12：自定义贴图（材质球）—— 主图 bodyG 内的 <image class="body-tex"> 复用 planet-spin 关键帧自转 */
+.body-tex { pointer-events: none; }
+.planet .body-tex {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: planet-spin var(--spin, 16s) linear infinite;
 }
 
 .planet .badge { stroke: #070b17; stroke-width: 1.2; }
@@ -639,7 +648,7 @@ a.btn { display: inline-flex; align-items: center; gap: 4px; text-decoration: no
 /* ---------- 降低动态效果 ---------- */
 
 @media (prefers-reduced-motion: reduce) {
-  .planet .spin { animation: none; }
+  .planet .spin, .planet .body-tex { animation: none; }
   .status.busy::before { animation: none; }
   .planet .core, .planet .ring, .planet .label, .planet .halo, .orbit, .sat, .toast, .btn, .open-btn, #search, .switch, .skip-link, .dock-btn, .dock-new, .sat-item, .sat-content-item, .mini-btn, .icon-btn, .input, .name-btn, .sun-layer .sun-core { transition: none; }
   .kuiper-layer.kuiper-in > *, .kuiper-layer.kuiper-out, .planet.in-kuiper.kuiper-in, .planet.in-kuiper.kuiper-out { animation: none; }
@@ -979,6 +988,23 @@ textarea.input { resize: vertical; min-height: 54px; }
 .f-hint { margin: 0; font-size: 11.5px; color: var(--ink-3); }
 .f-check { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
 .f-row.is-disabled { opacity: .5; }
+/* 2026-12-25 批 12：材质球（贴图）块 —— 左 72px 材质球预览，右 选择图片 / 清除 */
+.tex-block { gap: 6px; }
+.tex-pick { display: flex; align-items: center; gap: 12px; }
+.tex-ball {
+  flex: 0 0 auto;
+  width: 72px;
+  height: 72px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: radial-gradient(circle at 50% 45%, #14203c 0%, #070b17 80%);
+  overflow: hidden;
+}
+.tex-ball svg { display: block; width: 100%; height: 100%; }
+.tex-pick-actions { display: grid; gap: 6px; justify-items: start; min-width: 0; }
+.tex-btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tex-msg { margin: 0; }
+.tex-msg.is-err { color: #fecaca; }
 .entry-area { display: grid; gap: 8px; }
 .form-error {
   margin: 0;
@@ -1073,7 +1099,7 @@ textarea.input { resize: vertical; min-height: 54px; }
 .zoom-thumb {
   position: absolute;
   left: 50%;
-  top: calc(9px + (100% - 18px) * var(--zt));
+  top: calc(9px + (100% - 18px) * (1 - var(--zt)));
   width: 18px;
   height: 18px;
   margin-top: -9px;
@@ -1500,6 +1526,13 @@ body.pv-open .drawer { display: none; }
 }
 .pv-marker[hidden] { display: none; }
 .pv-marker:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.pv-sat-marker {
+  width: calc(var(--pv-sat-dot) + 18px);
+  height: calc(var(--pv-sat-dot) + 18px);
+}
+@media (pointer: coarse) {
+  .pv-sat-marker { width: calc(var(--pv-sat-dot) + 28px); height: calc(var(--pv-sat-dot) + 28px); }
+}
 .pv-dot {
   display: block;
   width: 10px;
@@ -1509,7 +1542,12 @@ body.pv-open .drawer { display: none; }
   box-shadow: 0 0 0 1px rgba(4, 6, 15, .6);
   transition: transform .12s ease-out, background .12s;
 }
-.pv-sat-marker .pv-dot { background: #cbd5e1; }
+.pv-sat-marker .pv-dot {
+  width: var(--pv-sat-dot);
+  height: var(--pv-sat-dot);
+  background: #dbe4f0;
+  box-shadow: 0 0 0 1px rgba(4, 6, 15, .7), 0 0 8px rgba(203, 213, 225, .4);
+}
 .pv-city-marker .pv-dot {
   width: 12px;
   height: 12px;
@@ -1681,20 +1719,19 @@ body.bh-dock-open .hint { opacity: 0; }
 .bh-dock.is-on { opacity: 1; transform: translateY(0); pointer-events: auto; }
 .bh-dock:focus-visible { opacity: 1; transform: translateY(0); pointer-events: auto; outline: 2px solid var(--focus); outline-offset: 4px; }
 .bh-dock[hidden] { display: none; }
-.bh-art { display: block; width: 96px; height: 64px; overflow: visible; transform-origin: 34px 32px; transition: transform .18s ease-out; }
-.bh-disk { fill: none; stroke: rgba(253, 224, 171, .34); stroke-width: 1.4; transition: stroke .18s ease-out; }
-.bh-arc { fill: none; stroke: rgba(255, 226, 176, .72); stroke-width: 2; stroke-linecap: round; }
-.bh-core { fill: #04060f; stroke: rgba(253, 224, 171, .5); stroke-width: 1.2; }
-.bh-dust-dot { fill: #ffd9a0; opacity: .8; }
+.bh-art { display: block; width: 96px; height: 64px; overflow: visible; transform-origin: 34px 32px; transition: transform .18s ease-out, filter .18s ease-out; }
+/* 2026-12-26 批 12 修补：照 EHT / NASA 公布的黑洞形象重画——橙金色不对称吸积环 + 中心黑阴影 + 薄光子环 */
+.bh-halo { opacity: .9; }
+.bh-ring { fill: none; opacity: .95; }
+.bh-crescent { fill: none; stroke-linecap: round; }
+.bh-shadow { fill: #010208; }
+.bh-photon { fill: none; stroke: rgba(255, 244, 214, .82); stroke-width: .9; }
+.bh-dust-dot { fill: #ffe4b0; opacity: .85; }
 .bh-text { fill: var(--ink-2); font-size: 11px; letter-spacing: .08em; }
 .bh-dock:hover .bh-art,
-.bh-dock:focus-visible .bh-art { transform: scale(1.04); }
-.bh-dock:hover .bh-disk,
-.bh-dock:focus-visible .bh-disk { stroke: rgba(255, 233, 190, .7); }
-/* 拖星球到黑洞命中区时的「张开」态：吸积盘放大、描边变亮（尘粒在 JS 里加速） */
-.bh-dock.is-open .bh-art { transform: scale(1.1); }
-.bh-dock.is-open .bh-disk { stroke: rgba(255, 233, 190, .95); }
-.bh-dock.is-open .bh-core { stroke: rgba(255, 233, 190, .9); }
+.bh-dock:focus-visible .bh-art { transform: scale(1.04); filter: brightness(1.12); }
+/* 拖星球到黑洞命中区时的「张开」态：吸积环放大、变亮（尘粒在 JS 里加速） */
+.bh-dock.is-open .bh-art { transform: scale(1.1); filter: brightness(1.25); }
 /* 丢入瞬间的脉冲 */
 .bh-dock.is-pulse .bh-art { animation: bhPulse .6s ease-out; }
 @keyframes bhPulse {
@@ -1755,9 +1792,10 @@ body.bh-world-open .drawer { display: none; }
   opacity: .5;
 }
 .bh-bg-art { display: block; width: 420px; height: 280px; overflow: visible; }
-.bh-bg-art .bh-disk { stroke: rgba(253, 224, 171, .22); stroke-width: .8; }
-.bh-bg-art .bh-arc { stroke: rgba(255, 226, 176, .5); stroke-width: 1.2; }
-.bh-bg-art .bh-core { fill: #000; stroke: rgba(253, 224, 171, .32); stroke-width: .8; }
+.bh-bg-art .bh-halo { opacity: .65; }
+.bh-bg-art .bh-ring { opacity: .82; }
+.bh-bg-art .bh-crescent { opacity: .85; }
+.bh-bg-art .bh-photon { stroke: rgba(255, 244, 214, .55); }
 
 .bh-head {
   position: relative;
@@ -1856,7 +1894,7 @@ body.bh-world-open .drawer { display: none; }
   .bh-dock,
   .bh-art,
   .bh-tip,
-  .bh-disk,
+  .bh-ring,
   .hint { transition: none; }
   .bh-dock.is-pulse .bh-art { animation: none; }
   .bh-world.is-entering { animation: none; }
