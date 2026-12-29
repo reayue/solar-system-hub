@@ -63,14 +63,14 @@ def _fn_body(src: str, name: str) -> str:
 
 class VersionBumpTest(LauncherTestCase):
     def test_build_bumped_in_all_three_files(self) -> None:
-        # 版本串随发行更新（v0.1.6 Build-261227.20）
-        self.assertEqual(self.mod.APP_BUILD, "Build-261227.20")
-        self.assertIn("Build-261227.20", self.mod.__doc__)
+        # 批 20 起版本串随构建更新（v0.1.7 Build-261229.21）
+        self.assertEqual(self.mod.APP_BUILD, "Build-261229.21")
+        self.assertIn("Build-261229.21", self.mod.__doc__)
         js = _js()
-        self.assertIn("var APP_BUILD = 'Build-261227.20';", js)
+        self.assertIn("var APP_BUILD = 'Build-261229.21';", js)
         html = _html()
-        self.assertEqual(html.count("v0.1.6 Build-261227.20"), 2)
-        self.assertNotIn("Build-261229.21", html)
+        self.assertEqual(html.count("v0.1.7 Build-261229.21"), 2)
+        self.assertNotIn("Build-261227.20", html)
 
 
 class RequestNormalizationTest(LauncherTestCase):

@@ -53,10 +53,10 @@ class ResolveTest(LauncherTestCase):
         cfg = {"root": str(self.tmp)}
         self.assertEqual(self.mod.resolve("子目录", cfg), self.tmp / "子目录")
 
-    def test_root_path_relative_returns_as_is(self) -> None:
-        # 现状记录：root 缺省 / 相对路径原样返回 Path（相对当前工作目录）；显式绝对路径照用
-        self.assertEqual(self.mod.root_path({}), Path("."))
-        self.assertEqual(self.mod.root_path({"root": "."}), Path("."))
+    def test_root_path_relative_fixed_to_base(self) -> None:
+        # 批 20 R4-28：相对 root 固定相对 BASE（不随启动时的 CWD 漂移）；显式绝对路径照用
+        self.assertEqual(self.mod.root_path({}), self.mod.BASE)
+        self.assertEqual(self.mod.root_path({"root": "."}), self.mod.BASE)
         self.assertEqual(self.mod.root_path({"root": "D:\\某盘"}), Path("D:\\某盘"))
 
     def test_resolve_does_not_clamp_dotdot(self) -> None:
