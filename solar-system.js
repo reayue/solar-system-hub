@@ -3,8 +3,8 @@
   'use strict';
 
   var NS = 'http://www.w3.org/2000/svg';
-  var APP_VERSION = '0.1.6';
-  var APP_BUILD = 'Build-261227.20';
+  var APP_VERSION = '0.1.7';
+  var APP_BUILD = 'Build-261229.21';
   var VERSION_LABEL = 'v' + APP_VERSION + ' ' + APP_BUILD;
   var CX = 500;
   var CY = 500;
@@ -31,6 +31,7 @@
   var TOOLBAR_KEY = 'solar.toolbar';
   var ORBIT_PAUSE_KEY = 'solar.pause';   // 「暂停公转」总开关（批 17 R4-15）
   var HOVER_PAUSE_KEY = 'solar.hoverpause';   // 「悬停暂停公转」可选项，默认关（批 17 修补）
+  var SORT_RECENT_KEY = 'solar.sortrecent';   // 批 20 R4-25：列表按「最近 / 常用」排序开关（默认关）
   var PV_SAT_KEY = 'solar.pvsat';       // 星球视图子卫星点大小默认值（px）
   var SAT_SIZES_KEY = 'solar.satsizes'; // 星球视图单颗卫星点大小覆盖（JSON：{"行星id:卫星id": px}，批 17 修补）
   var PV_SAT_MIN = 12;                  // 批 17 修补：下限 12px
@@ -83,6 +84,8 @@
     matchIds: null,
     searchQ: '',
     onlyLit: false,
+    sortRecent: false,       // 批 20 R4-25：按最近 / 常用排序（localStorage solar.sortrecent，默认关）
+    dupMap: null,            // 批 20 R4-25：重复路径提示（id → 共用路径的其它星球名数组）
     launcherOnline: null,
     lastStatusSig: '',
     lastCheck: 0,
@@ -361,7 +364,11 @@
     }
     if (rt && rt.exists === false) return { text: '离线', kind: 'down', hint: '配置路径不存在' };
     if (e.url) {
-      if (rt && rt.up === true) return { text: '在线', kind: 'up', hint: '服务在运行' };
+      if (rt && rt.up === true) {
+        // 批 20 R4-26：可选 healthUrl 检查——端口亮但页面不可用给明确文案
+        if (rt.health === false) return { text: '不可用', kind: 'down', hint: '端口亮但页面不可用（healthUrl 健康检查没通过）' };
+        return { text: '在线', kind: 'up', hint: '服务在运行' };
+      }
       if (rt && rt.up === false) return { text: '离线', kind: 'down', hint: '服务没在运行，点击会尝试拉起' };
       return { text: '未知', kind: 'unknown', hint: '服务状态未知' };
     }
@@ -3942,6 +3949,14 @@
       pathEl.textContent = p.path || '';
       pathEl.title = p.path || '';
       subLine.appendChild(pathEl);
+      var dupNames = state.dupMap && state.dupMap.get(p.id);   // 批 20 R4-25：重复路径提示
+      if (dupNames && dupNames.length) {
+        var dupTag = document.createElement('span');
+        dupTag.className = 'entry-tag dup-tag';
+        dupTag.textContent = '重复路径';
+        dupTag.title = '与「' + dupNames.join('」「') + '」共用同一路径';
+        subLine.appendChild(dupTag);
+      }
       tdName.appendChild(subLine);
 
       var tdTier = document.createElement('td');
@@ -4188,17 +4203,104 @@
     el.appendChild(document.createTextNode(text.slice(at + q.length)));
   }
 
+  /* 批 20 R4-25：搜索加权——名称命中 3 分 · 别名命中 2 分 · 路径 / 备注 / 卫星名 1 分 */
+  function searchScore(p, q) {
+    if (String(p.name || '').toLowerCase().indexOf(q) !== -1) return 3;
+    var aliases = p.aliases || [];
+    for (var i = 0; i < aliases.length; i++) {
+      if (String(aliases[i] || '').toLowerCase().indexOf(q) !== -1) return 2;
+    }
+    var hay = [p.path || '', p.note || '', p.id, TIER_LABEL[p.tier] || '']
+      .concat((p.satellites || []).map(function (s) { return s.name; }))
+      .join(' ').toLowerCase();
+    return hay.indexOf(q) !== -1 ? 1 : 0;
+  }
+
+  /* 批 20 R4-25：最近 / 常用排序——从本机已有的 recent 与 metrics 里汇总（不新增接口） */
+  function recentRankMap() {
+    var last = {};
+    var count = {};
+    (state.recent || []).forEach(function (it) {
+      if (!it || !it.id) return;
+      var t = it.ts ? Date.parse(it.ts) : 0;
+      if (!(it.id in last) || (t || 0) > last[it.id]) last[it.id] = t || 0;
+      count[it.id] = (count[it.id] || 0) + 1;
+    });
+    (state.metrics || []).forEach(function (it) {
+      if (!it || !it.id) return;
+      count[it.id] = (count[it.id] || 0) + 1;
+      var t = it.ts ? Date.parse(it.ts) : 0;
+      if (!(it.id in last) || (t || 0) > last[it.id]) last[it.id] = t || 0;
+    });
+    return { last: last, count: count };
+  }
+
+  /* 批 20 R4-25：按搜索分数 / 最近常用重排列表行（不改 state.planets 与星图轨道顺序） */
+  function orderRows(q) {
+    var rank = state.sortRecent ? recentRankMap() : null;
+    var baseIdx = {};
+    state.planets.forEach(function (p, i) { baseIdx[p.id] = i; });
+    var scoreMap = {};
+    if (q) state.planets.forEach(function (p) { scoreMap[p.id] = searchScore(p, q); });
+    var sorted = state.planets.slice().sort(function (a, b) {
+      if (q) {
+        var d = (scoreMap[b.id] || 0) - (scoreMap[a.id] || 0);
+        if (d) return d;
+      }
+      if (rank) {
+        var la = rank.last[a.id] || 0;
+        var lb = rank.last[b.id] || 0;
+        if (la !== lb) return lb - la;
+        var ca = rank.count[a.id] || 0;
+        var cb = rank.count[b.id] || 0;
+        if (ca !== cb) return cb - ca;
+      }
+      return baseIdx[a.id] - baseIdx[b.id];
+    });
+    var frag = document.createDocumentFragment();
+    sorted.forEach(function (p) {
+      var ref = state.rows.get(p.id);
+      if (ref) frag.appendChild(ref.tr);
+    });
+    rowsEl.appendChild(frag);
+  }
+
+  /* 批 20 R4-25：重复路径提示——同 path / 同 target 的两个及以上行星互相标记 */
+  function computeDupMap() {
+    var groups = {};
+    function add(key, p) {
+      var k = String(key || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+      if (!k) return;
+      if (!groups[k]) groups[k] = [];
+      if (groups[k].indexOf(p) === -1) groups[k].push(p);
+    }
+    visPlanets().forEach(function (p) {
+      add(p.path, p);
+      var e = p.entry || {};
+      if (e.type === 'folder') add(e.target, p);
+      else if (e.type === 'file') add(e.html, p);
+    });
+    var map = new Map();
+    Object.keys(groups).forEach(function (k) {
+      var list = groups[k];
+      if (list.length < 2) return;
+      list.forEach(function (p) {
+        if (!map.has(p.id)) map.set(p.id, []);
+        list.forEach(function (other) {
+          if (other.id !== p.id && map.get(p.id).indexOf(other.name) === -1) map.get(p.id).push(other.name);
+        });
+      });
+    });
+    return map;
+  }
+
   function applyFilters() {
     var q = (state.searchQ || '').trim().toLowerCase();
     var matched = null;
     if (q) {
       matched = new Set();
       visPlanets().forEach(function (p) {
-        var hay = [p.name, p.path || '', p.note || '', p.id, TIER_LABEL[p.tier] || '']
-          .concat(p.aliases || [])
-          .concat((p.satellites || []).map(function (s) { return s.name; }))
-          .join(' ').toLowerCase();
-        if (hay.indexOf(q) !== -1) matched.add(p.id);
+        if (searchScore(p, q) > 0) matched.add(p.id);
       });
     }
     state.matchIds = matched;
@@ -4211,6 +4313,7 @@
       state.lastUsageQ = '';
     }
 
+    orderRows(q);
     state.planets.forEach(function (p) {
       var hit = !matched || matched.has(p.id);
       var vis = !p.hidden && !p.exile && !(state.onlyLit && p.tier === 'draft');
@@ -4518,6 +4621,7 @@
         updateBadges();
         updateMeta();
         updateRecent();
+        if (state.sortRecent) orderRows((state.searchQ || '').trim().toLowerCase());   // 批 20 R4-25：最近 / 常用排序跟着刷新
         if (state.tipFor && state.tipFor.indexOf('sat:') !== 0) {
           // 悬停中状态变了就顺带刷新提示框里的状态文字
           var openId = state.tipFor;
@@ -6036,27 +6140,64 @@
     };
   }
 
+  /* 批 20 R4-24：调本机 tkinter 选择框（/api/pick-dir、/api/pick-file）；失败 / 取消 / 无图形界面都 resolve {ok:false} */
+  function pickPath(kind, initial) {
+    return postJson(kind === 'dir' ? '/api/pick-dir' : '/api/pick-file', { initial: initial || '' }, 130000).catch(function () {
+      return { ok: false, message: '连不上启动器：可以直接手动输入路径' };
+    });
+  }
+
   function renderEntryArea(area, type, df) {
     area.textContent = '';
-    function addField(id, labelText, key, placeholder) {
+    function addField(id, labelText, key, placeholder, pickKind) {
       var input = textInput(id, df[key] || '', placeholder, 0);
       input.addEventListener('input', function () { df[key] = input.value; });
-      area.appendChild(makeField(labelText, input));
+      if (!pickKind) {
+        area.appendChild(makeField(labelText, input));
+        return;
+      }
+      var row = el('div', 'f-row');
+      var lab = el('label', 'f-label', labelText);
+      lab.htmlFor = id;
+      row.appendChild(lab);
+      var wrap = el('div', 'f-pick');
+      wrap.appendChild(input);
+      var pickBtn = el('button', 'mini-btn f-pick-btn', pickKind === 'dir' ? '选择目录…' : '选择文件…');
+      pickBtn.type = 'button';
+      pickBtn.id = id + '-pick';
+      pickBtn.addEventListener('click', function () {
+        pickBtn.disabled = true;
+        pickPath(pickKind, String(input.value || '').trim()).then(function (res) {
+          pickBtn.disabled = false;
+          if (res && res.ok && res.path) {
+            input.value = res.path;
+            df[key] = res.path;
+            markEditDirty();
+            input.focus();
+            return;
+          }
+          if (res && res.canceled) return;
+          toast((res && res.message) || '选择框打不开：可以直接手动输入路径', 3600);
+        });
+      });
+      wrap.appendChild(pickBtn);
+      row.appendChild(wrap);
+      area.appendChild(row);
     }
     if (type === 'none') {
       area.appendChild(el('p', 'f-hint', '没有入口的星球会放到柯伊伯带（未点亮）。'));
     } else if (type === 'folder') {
-      addField('ed-e-target', '目录 target', 'target', '相对 root 或绝对路径，如 文档\\知识库…');
+      addField('ed-e-target', '目录 target', 'target', '相对 root 或绝对路径，如 文档\\知识库…', 'dir');
     } else if (type === 'file') {
-      addField('ed-e-html', '入口页 html', 'html', '如 视觉动效研究室\\index.html…');
+      addField('ed-e-html', '入口页 html', 'html', '如 视觉动效研究室\\index.html…', 'file');
     } else if (type === 'cmd') {
-      addField('ed-e-cmd', '启动脚本 cmd', 'cmd', '如 音频工作室\\00_入口\\启动-工作台.cmd…');
+      addField('ed-e-cmd', '启动脚本 cmd', 'cmd', '如 音频工作室\\00_入口\\启动-工作台.cmd…', 'file');
     } else if (type === 'cmd+web') {
       addField('ed-e-url', '服务地址 url', 'url', 'http://127.0.0.1:8790…');
-      addField('ed-e-html', '入口页 html（可空）', 'html', '');
-      addField('ed-e-script', '服务脚本 run.script（可空）', 'script', '04_脚本\\wb_server.py…');
+      addField('ed-e-html', '入口页 html（可空）', 'html', '', 'file');
+      addField('ed-e-script', '服务脚本 run.script（可空）', 'script', '04_脚本\\wb_server.py…', 'file');
       addField('ed-e-args', '脚本参数（逗号分隔）', 'args', '--ensure…');
-      addField('ed-e-cmd', '启动脚本 cmd（可空）', 'cmd', '');
+      addField('ed-e-cmd', '启动脚本 cmd（可空）', 'cmd', '', 'file');
       var chkWrap = el('label', 'check f-check');
       chkWrap.htmlFor = 'ed-e-openhtml';
       var chk = document.createElement('input');
@@ -6182,7 +6323,107 @@
     form.appendChild(tierRow);
 
     var pathInput = textInput('ed-path', draft.path || '', 'D:\\Projects\\…（只绑已有目录）', 0);
-    form.appendChild(makeField('目录', pathInput, '不会自动建目录：填一个已存在的目录，或留空。'));
+    var pathRow = el('div', 'f-row');
+    var pathLab = el('label', 'f-label', '目录');
+    pathLab.htmlFor = 'ed-path';
+    pathRow.appendChild(pathLab);
+    var pathWrap = el('div', 'f-pick');
+    pathWrap.appendChild(pathInput);
+    var pathPickBtn = el('button', 'mini-btn f-pick-btn', '选择目录…');
+    pathPickBtn.type = 'button';
+    pathPickBtn.id = 'ed-path-pick';
+    pathWrap.appendChild(pathPickBtn);
+    pathRow.appendChild(pathWrap);
+    var pathHint = el('p', 'f-hint path-check-hint');
+    pathHint.id = 'ed-path-hint';
+    pathHint.setAttribute('role', 'status');
+    pathHint.textContent = '不会自动建目录：填一个已存在的目录，或留空。';
+    pathRow.appendChild(pathHint);
+    form.appendChild(pathRow);
+    var pathCheckTimer = 0;
+    var pathCheckSeq = 0;
+    function runPathCheck() {
+      var v = String(pathInput.value || '').trim();
+      pathCheckSeq += 1;
+      var seq = pathCheckSeq;
+      if (!v) {
+        pathHint.className = 'f-hint path-check-hint';
+        pathHint.textContent = '不会自动建目录：填一个已存在的目录，或留空。';
+        return;
+      }
+      postJson('/api/path-check', { path: v }, 6000).then(function (res) {
+        if (seq !== pathCheckSeq) return;
+        if (!res || !res.ok) {
+          pathHint.className = 'f-hint path-check-hint';
+          pathHint.textContent = '路径校验暂时不可用：保存时仍会检查目录是否存在。';
+          return;
+        }
+        if (res.empty) {
+          pathHint.className = 'f-hint path-check-hint';
+          pathHint.textContent = '不会自动建目录：填一个已存在的目录，或留空。';
+          return;
+        }
+        if (!res.exists) {
+          pathHint.className = 'f-hint path-check-hint is-err';
+          pathHint.textContent = '✗ 不存在：' + (res.resolved || v) + '（不会自动建目录）';
+        } else if (res.isDir) {
+          pathHint.className = 'f-hint path-check-hint is-ok';
+          pathHint.textContent = '✓ 目录存在' + (res.inRoot === true ? '（在 root 内）' : res.inRoot === false ? '（在 root 之外：绝对路径可用）' : '');
+        } else {
+          pathHint.className = 'f-hint path-check-hint is-err';
+          pathHint.textContent = '✗ 这是文件，不是目录：目录字段要填文件夹';
+        }
+      }).catch(function () { /* 离线不打扰 */ });
+    }
+    function schedulePathCheck() {
+      clearTimeout(pathCheckTimer);
+      pathCheckTimer = setTimeout(runPathCheck, 320);
+    }
+    pathInput.addEventListener('input', schedulePathCheck);
+    pathInput.addEventListener('blur', runPathCheck);
+    pathPickBtn.addEventListener('click', function () {
+      pathPickBtn.disabled = true;
+      pickPath('dir', String(pathInput.value || '').trim()).then(function (res) {
+        pathPickBtn.disabled = false;
+        if (res && res.ok && res.path) {
+          pathInput.value = res.path;
+          markEditDirty();
+          runPathCheck();
+          if (state.entryDraft.type === 'folder' && !(state.entryDraft.target || '').trim()) {
+            state.entryDraft.target = res.path;   // 目录入口顺手填上同一个目录
+            renderEntryArea(entryArea, 'folder', state.entryDraft);
+          }
+          return;
+        }
+        if (res && res.canceled) return;
+        toast((res && res.message) || '选择框打不开：可以直接手动输入路径', 3600);
+      });
+    });
+
+    if (isNew) {
+      /* 批 20 R4-24：常见入口模板（只预选入口类型并给出字段，不写盘） */
+      var tplRow = el('div', 'tpl-row');
+      tplRow.appendChild(el('span', 'f-label', '快速模板'));
+      [['folder', '静态目录', 'ed-tpl-folder'], ['file', '静态 HTML 页', 'ed-tpl-file'], ['cmd+web', '本地服务', 'ed-tpl-cmd-web']].forEach(function (t) {
+        var tb = el('button', 'mini-btn tpl-btn', t[1]);
+        tb.type = 'button';
+        tb.id = t[2];
+        tb.addEventListener('click', function () {
+          etypeSel.value = t[0];
+          state.entryDraft.type = t[0];
+          if (t[0] === 'folder' && !(state.entryDraft.target || '').trim() && pathInput.value.trim()) {
+            state.entryDraft.target = pathInput.value.trim();
+          }
+          renderEntryArea(entryArea, t[0], state.entryDraft);
+          syncTier();
+          markEditDirty();
+          toast('已套用模板：' + t[1] + '（补全下面的入口字段后保存）', 2600);
+        });
+        tplRow.appendChild(tb);
+      });
+      form.appendChild(tplRow);
+      form.appendChild(el('p', 'f-hint', '模板只是预选入口类型并给出对应字段：静态目录＝打开文件夹；静态 HTML 页＝打开本地网页文件；本地服务＝拉起脚本 / 探测端口（已有服务只填 url 即可）。'));
+    }
 
     var etypeSel = el('select', 'input');
     etypeSel.id = 'ed-etype';
@@ -6201,6 +6442,13 @@
       state.entryDraft.type = etypeSel.value;
       renderEntryArea(entryArea, etypeSel.value, state.entryDraft);
     });
+
+    /* 批 20 R4-26：可选健康检查地址（默认关闭；填了才在端口在线后再探一次页面） */
+    form.appendChild(makeField(
+      '健康检查地址 healthUrl（可选）',
+      textInput('ed-healthurl', draft.healthUrl || '', 'http://127.0.0.1:8790/health…', 0),
+      '可选：端口在线后再请求一次这个地址，返回 200–399 才算可用（「端口亮但页面不可用」会标成不可用）；留空只看端口。'
+    ));
 
     form.appendChild(el('h3', 'drawer-section-title', '外观'));
     var colorInput = document.createElement('input');
@@ -6534,6 +6782,7 @@
       size: Number(val('ed-size')),
       color: val('ed-color'),
       path: val('ed-path'),
+      healthUrl: val('ed-healthurl'),
       entry: entry,
       look: (function () {
         var lk = {
@@ -6891,6 +7140,17 @@
       applyFilters();
     });
 
+    /* 批 20 R4-25：列表按「最近 / 常用」排序开关（默认关；存 localStorage solar.sortrecent） */
+    var chkSortRecent = $('chk-sort-recent');
+    if (chkSortRecent) {
+      chkSortRecent.checked = !!state.sortRecent;
+      chkSortRecent.addEventListener('change', function () {
+        state.sortRecent = chkSortRecent.checked;
+        try { window.localStorage.setItem(SORT_RECENT_KEY, state.sortRecent ? '1' : '0'); } catch (e) { /* 隐私模式忽略 */ }
+        applyFilters();
+      });
+    }
+
     var searchTimer = 0;
     searchEl.addEventListener('input', function () {
       clearTimeout(searchTimer);
@@ -7091,6 +7351,7 @@
     state.majors = visPlanets().filter(function (p) { return p.tier === 'major'; }).slice(0, 6);
     state.byId = new Map();
     state.planets.forEach(function (p) { state.byId.set(p.id, p); });
+    state.dupMap = computeDupMap();   // 批 20 R4-25：重复路径提示（同 path / 同 target）
     var sysCfg = cfg.system || {};
     var subLabel = sysCfg.subtitle || cfg.label || '';
     machineLabel.textContent = (subLabel ? subLabel + ' · ' : '') + visPlanets().length + ' 个中枢';
@@ -7251,6 +7512,67 @@
     if (reloadBtn) reloadBtn.addEventListener('click', function () { location.reload(); });
   }
 
+  /* 批 20 R4-23：首次启动空状态引导——没有 planets.json 时用示例星域或自选目录创建（确认才写盘） */
+  function initConfigFromWelcome(payload, msgEl, btn) {
+    if (btn) btn.disabled = true;
+    postJson('/api/config/init', payload, 12000).then(function (data) {
+      if (!data || !data.ok) {
+        if (btn) btn.disabled = false;
+        if (msgEl) { msgEl.textContent = (data && data.message) || '创建配置失败'; msgEl.className = 'welcome-msg is-err'; }
+        return;
+      }
+      if (msgEl) { msgEl.textContent = data.message || '已创建 planets.json，正在进入…'; msgEl.className = 'welcome-msg is-ok'; }
+      toast(data.message || '已创建 planets.json', 2600);
+      setTimeout(function () { location.reload(); }, 500);
+    }).catch(function () {
+      if (btn) btn.disabled = false;
+      if (msgEl) { msgEl.textContent = '连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着'; msgEl.className = 'welcome-msg is-err'; }
+    });
+  }
+
+  function showWelcome() {
+    var box = $('welcome');
+    if (!box) return;
+    setLauncherOnline(true);
+    var msgEl = $('welcome-msg');
+    var exampleBtn = $('welcome-example');
+    var pickBtn = $('welcome-pick');
+    var dirInput = $('welcome-dir');
+    var createBtn = $('welcome-create');
+    if (exampleBtn && exampleBtn.getAttribute('data-bound') !== '1') {
+      exampleBtn.setAttribute('data-bound', '1');
+      exampleBtn.addEventListener('click', function () {
+        initConfigFromWelcome({ source: 'example' }, msgEl, exampleBtn);
+      });
+      if (pickBtn) {
+        pickBtn.addEventListener('click', function () {
+          pickBtn.disabled = true;
+          pickPath('dir', String((dirInput && dirInput.value) || '').trim()).then(function (res) {
+            pickBtn.disabled = false;
+            if (res && res.ok && res.path) {
+              if (dirInput) dirInput.value = res.path;
+              return;
+            }
+            if (res && res.canceled) return;
+            if (msgEl) { msgEl.textContent = (res && res.message) || '选择框打不开：请手动填目录路径'; msgEl.className = 'welcome-msg is-err'; }
+          });
+        });
+      }
+      if (createBtn) {
+        createBtn.addEventListener('click', function () {
+          var dir = String((dirInput && dirInput.value) || '').trim();
+          if (!dir) {
+            if (msgEl) { msgEl.textContent = '请先选择或填写一个已存在的目录路径'; msgEl.className = 'welcome-msg is-err'; }
+            if (dirInput) dirInput.focus();
+            return;
+          }
+          initConfigFromWelcome({ source: 'folder', dir: dir }, msgEl, createBtn);
+        });
+      }
+    }
+    box.hidden = false;
+  }
+
   function showConfigRecovery(info) {
     var box = $('cfg-recovery');
     if (!box) return;
@@ -7361,6 +7683,7 @@
     if (chkOrbitPause) chkOrbitPause.checked = state.orbitPaused;
     if (moreOrbitPause) moreOrbitPause.checked = state.orbitPaused;
     try { state.hoverPauseOn = window.localStorage.getItem(HOVER_PAUSE_KEY) === '1'; } catch (e) { state.hoverPauseOn = false; }
+    try { state.sortRecent = window.localStorage.getItem(SORT_RECENT_KEY) === '1'; } catch (e) { state.sortRecent = false; }
     try {
       var satSaved = parseInt(window.localStorage.getItem(PV_SAT_KEY), 10);
       if (!isNaN(satSaved)) state.satSize = clamp(satSaved, PV_SAT_MIN, PV_SAT_MAX);
@@ -7381,7 +7704,12 @@
     getJson('/api/state', 8000)
       .then(function (data) {
         if (handleAuthRequired(data)) return;
-        if (data && data.code === 'config-broken') { showConfigRecovery(data); return; }
+        if (data && data.code === 'config-broken') {
+          // 批 20 R4-23：配置缺失且没有可恢复备份 → 首次启动欢迎向导；其它损坏 → 备份恢复面板
+          if (data.reason === 'missing' && !(data.backups && data.backups.length)) showWelcome();
+          else showConfigRecovery(data);
+          return;
+        }
         if (!data || !data.config) throw new Error('bad state');
         if (data.remote) applyRemoteMode();
         state.remoteAllow = data.remoteAllow || [];
