@@ -1,33 +1,34 @@
 @echo off
 rem SPDX-License-Identifier: MIT
-title Ì«ÑôÏµ - ³õÊ¼»¯ÅäÖÃ
+chcp 65001 >nul 2>nul
+title å¤ªé˜³ç³» - åˆå§‹åŒ–é…ç½®
 cd /d "%~dp0"
 
 if not exist "planets.example.json" (
-  echo ÕÒ²»µ½ planets.example.json¡£
+  echo æ‰¾ä¸åˆ° planets.example.jsonã€‚
   pause
   exit /b 1
 )
 
-rem ½¨Ê¾ÀıÕ¼Î»Ä¿Â¼£¨ÊÔÓÃÍê¿ÉÉ¾£©
+rem å»ºç¤ºä¾‹å ä½ç›®å½•ï¼ˆè¯•ç”¨å®Œå¯åˆ ï¼‰
 if not exist "demo" mkdir "demo"
-if not exist "demo\¹¤×÷Ì¨" mkdir "demo\¹¤×÷Ì¨"
-if not exist "demo\¹¤×÷Ì¨\¼ÇÂ¼" mkdir "demo\¹¤×÷Ì¨\¼ÇÂ¼"
-if not exist "demo\¹¤×÷Ì¨\¹æ»®" mkdir "demo\¹¤×÷Ì¨\¹æ»®"
-if not exist "demo\±¾µØ·şÎñ" mkdir "demo\±¾µØ·şÎñ"
-if not exist "demo\ÖªÊ¶¿â" mkdir "demo\ÖªÊ¶¿â"
-if not exist "demo\ÖªÊ¶¿â\ÎÄµµ" mkdir "demo\ÖªÊ¶¿â\ÎÄµµ"
-if not exist "demo\ÏîÄ¿" mkdir "demo\ÏîÄ¿"
-if not exist "demo\ËØ²Ä" mkdir "demo\ËØ²Ä"
-if not exist "demo\¹éµµ" mkdir "demo\¹éµµ"
-if not exist "demo\´ıÆôÓÃ" mkdir "demo\´ıÆôÓÃ"
-if not exist "demo\Õ¼Î»" mkdir "demo\Õ¼Î»"
+if not exist "demo\å·¥ä½œå°" mkdir "demo\å·¥ä½œå°"
+if not exist "demo\å·¥ä½œå°\è®°å½•" mkdir "demo\å·¥ä½œå°\è®°å½•"
+if not exist "demo\å·¥ä½œå°\è§„åˆ’" mkdir "demo\å·¥ä½œå°\è§„åˆ’"
+if not exist "demo\æœ¬åœ°æœåŠ¡" mkdir "demo\æœ¬åœ°æœåŠ¡"
+if not exist "demo\çŸ¥è¯†åº“" mkdir "demo\çŸ¥è¯†åº“"
+if not exist "demo\çŸ¥è¯†åº“\æ–‡æ¡£" mkdir "demo\çŸ¥è¯†åº“\æ–‡æ¡£"
+if not exist "demo\é¡¹ç›®" mkdir "demo\é¡¹ç›®"
+if not exist "demo\ç´ æ" mkdir "demo\ç´ æ"
+if not exist "demo\å½’æ¡£" mkdir "demo\å½’æ¡£"
+if not exist "demo\å¾…å¯ç”¨" mkdir "demo\å¾…å¯ç”¨"
+if not exist "demo\å ä½" mkdir "demo\å ä½"
 
 if exist "planets.json" (
-  echo planets.json ÒÑ´æÔÚ£¬¶³½á²»¶¯¡£
+  echo planets.json å·²å­˜åœ¨ï¼Œå†»ç»“ä¸åŠ¨ã€‚
   pause
   exit /b 0
 )
 copy "planets.example.json" "planets.json" >nul
-echo ÒÑ´ÓÊ¾ÀıÉú³É planets.json£¬Çë±à¼­ÀïÃæµÄÂ·¾¶ºóÔÙÆô¶¯¡£
+echo å·²ä»ç¤ºä¾‹ç”Ÿæˆ planets.jsonï¼Œè¯·ç¼–è¾‘é‡Œé¢çš„è·¯å¾„åå†å¯åŠ¨ã€‚
 pause
