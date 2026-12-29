@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#070b17">
 <title>太阳系 · 中枢总入口</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='24' fill='none' stroke='%237cc4ff' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='13' fill='%23ffd166'/%3E%3Ccircle cx='54' cy='24' r='5' fill='%237cc4ff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="太阳系.css">
+<link rel="stylesheet" href="solar-system.css">
 </head>
 <body>
 <a class="skip-link" href="#hub-panel">跳到中枢列表</a>
@@ -17,13 +17,27 @@
 <section class="gate" id="gate" hidden aria-labelledby="gate-title">
   <div class="gate-card">
     <h2 id="gate-title">手机端访问口令</h2>
-    <p class="gate-desc">请输入电脑上「启动-太阳系.cmd」窗口里显示的 6 位手机口令。手机端只读遥控：能看状态、能叫电脑打开中枢，不能改配置。</p>
+    <p class="gate-desc">请输入电脑上「启动-太阳系.cmd」窗口里显示的 6 位手机口令。手机端：只看状态 + 叫电脑打开；不能改配置。</p>
     <form class="gate-form" id="gate-form" novalidate>
       <label for="gate-code">6 位口令</label>
       <input id="gate-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" spellcheck="false" placeholder="例如 123456…">
       <button type="submit" class="btn btn-primary" id="gate-submit">进入</button>
     </form>
     <p class="gate-err" id="gate-err" role="alert"></p>
+  </div>
+</section>
+
+<section class="cfg-recovery" id="cfg-recovery" hidden aria-labelledby="cfg-recovery-title">
+  <div class="cfg-recovery-card">
+    <h2 id="cfg-recovery-title">读不到配置文件</h2>
+    <p class="cfg-recovery-msg" id="cfg-recovery-msg" role="alert"></p>
+    <p class="cfg-recovery-hint">下面是从 _backups 里找到的最近备份。恢复会先把你现在这份文件另存一份（planets.json.corrupt-…），不会丢。</p>
+    <div class="cfg-recovery-list" id="cfg-recovery-list"></div>
+    <p class="cfg-recovery-empty" id="cfg-recovery-empty" hidden>没有找到可恢复的备份。</p>
+    <div class="cfg-recovery-actions">
+      <button type="button" class="btn" id="cfg-recovery-refresh">重新读取备份列表</button>
+      <button type="button" class="btn" id="cfg-recovery-reload">刷新页面</button>
+    </div>
   </div>
 </section>
 
@@ -37,12 +51,12 @@
       </div>
     </div>
     <div class="actions" role="group" aria-label="页面操作">
-      <span class="remote-badge" id="remote-badge" hidden>手机只读 · 遥控</span>
+      <span class="remote-badge" id="remote-badge" title="手机端：只看状态 + 叫电脑打开；不能改配置" hidden>手机遥控</span>
       <span class="launcher-state" id="launcher-state" role="status" aria-live="polite">
         <span class="led" aria-hidden="true"></span>
         <span class="txt" id="launcher-text">启动器连接中…</span>
       </span>
-      <span class="app-ver" id="app-ver" title="页面版本">v0.1.5 Build-261225.15</span>
+      <span class="app-ver" id="app-ver" title="页面版本">v0.1.6 Build-261227.20</span>
       <label class="switch" for="chk-gravity">
         <input type="checkbox" id="chk-gravity">
         <span>引力线</span>
@@ -50,6 +64,10 @@
       <label class="switch" for="chk-kuiper">
         <input type="checkbox" id="chk-kuiper">
         <span id="kuiper-label">柯伊伯带</span>
+      </label>
+      <label class="switch" for="chk-orbit-pause">
+        <input type="checkbox" id="chk-orbit-pause">
+        <span>暂停公转</span>
       </label>
       <button type="button" class="btn" id="btn-refresh">刷新状态</button>
       <button type="button" class="btn" id="btn-list" aria-expanded="true" aria-controls="hub-panel">列表与搜索</button>
@@ -64,10 +82,14 @@
           <input type="checkbox" id="more-kuiper">
           <span id="more-kuiper-label">柯伊伯带</span>
         </label>
+        <label class="switch" for="more-orbit-pause">
+          <input type="checkbox" id="more-orbit-pause">
+          <span>暂停公转</span>
+        </label>
         <button type="button" class="btn" id="more-refresh">刷新状态</button>
         <button type="button" class="btn" id="more-list">列表与搜索</button>
         <button type="button" class="btn" id="more-narrow" aria-pressed="false">全屏列表</button>
-        <p class="more-ver" id="more-ver">v0.1.5 Build-261225.15</p>
+        <p class="more-ver" id="more-ver">v0.1.6 Build-261227.20</p>
       </div>
     </div>
   </header>
@@ -154,7 +176,7 @@
           </label>
         </div>
       </div>
-      <p class="panel-meta" id="panel-meta"></p>
+      <p class="panel-meta" id="panel-meta" role="status" aria-live="polite"></p>
       <div class="recent" id="recent" role="group" aria-label="最近打开" hidden></div>
       <p class="palette-legend" id="palette-legend" hidden></p>
       <div class="table-wrap" tabindex="0" role="region" aria-label="中枢列表">
@@ -181,7 +203,7 @@
   </main>
 </div>
 
-<aside class="drawer" id="detail-panel" aria-label="星球详情与编辑" hidden>
+<aside class="drawer" id="detail-panel" aria-labelledby="detail-title" aria-describedby="detail-sub" hidden>
   <div class="drawer-head">
     <div class="drawer-heading">
       <h2 id="detail-title">星球</h2>
@@ -219,7 +241,7 @@
       <g clip-path="url(#pv-ring-front-clip)"><path id="pv-ring-front" fill="none"/></g>
       <g clip-path="url(#pv-ring-back-clip)" mask="url(#pv-ring-back-mask)"><path id="pv-ring-back" fill="none"/></g>
     </svg>
-    <!-- 2026-12-25 批 11：星穹子卫星轨道 L8（#pv-sats 只画轨道线；#pv-markers 放主城点 + 卫星点按钮） -->
+    <!-- 星穹子卫星轨道 L8（#pv-sats 只画轨道线；#pv-markers 放主城点 + 卫星点按钮） -->
     <svg class="pv-sats" id="pv-sats" viewBox="-290 -290 580 580" aria-hidden="true"></svg>
     <div class="pv-markers" id="pv-markers"></div>
     <svg class="pv-svg" id="pv-svg" viewBox="-100 -100 200 200" aria-hidden="true" hidden></svg>
@@ -236,6 +258,15 @@
   <p class="pv-nogl" id="pv-nogl" hidden>此浏览器不支持 WebGL，星球视图只显示外观</p>
   <p class="pv-hint" id="pv-hint"></p>
   <div class="pv-res" id="pv-res" role="group" aria-label="星球上的资源：主城点与卫星"></div>
+  <!-- 批 17 修补：卫星大小面板（点左下「卫星大小」chip 展开；默认值 + 每颗卫星单独调节） -->
+  <div class="pv-sat-panel" id="pv-sat-panel" role="group" aria-label="子卫星大小" hidden>
+    <div class="pv-sat-panel-head">
+      <span class="pv-sat-panel-title">子卫星大小</span>
+      <button type="button" class="mini-btn" id="pv-sat-reset">本星球恢复默认</button>
+    </div>
+    <div class="pv-sat-rows" id="pv-sat-rows"></div>
+    <p class="pv-sat-note">只影响本机显示（存在浏览器），不改 planets.json。</p>
+  </div>
   <div class="tip pv-tip" id="pv-tip" hidden></div>
   <div class="pv-actions">
     <button type="button" class="btn btn-primary" id="pv-open">打开中枢</button>
@@ -293,6 +324,6 @@
 </section>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script src="太阳系.js"></script>
+<script src="solar-system.js"></script>
 </body>
 </html>
