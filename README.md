@@ -11,7 +11,7 @@
 - 配置即数据：一颗行星 = `planets.json` 里一条记录。
 - 可离线：页面不引 CDN / 字体 / 外链资源。
 
-> 当前版本 **v0.1.6**（Windows 10/11 + Python 3.9+）
+> 当前版本 **v0.1.7**（Windows 10/11 + Python 3.9+）
 
 界面截图（示例星域，也就是 `初始化配置.cmd` 建出来的那 8 颗行星）：
 
@@ -31,25 +31,29 @@ Homepage、Homer、Sun-Panel 那类工具管的是服务器 / NAS 上的网页�
 
 1. 装 Python 3（Windows 安装时勾选 **Add python.exe to PATH**）。
 2. 把本仓库放到任意目录，比如 `D:\solar-system-hub`。
-3. 生成自己的配置：双击 `初始化配置.cmd`，等价于这行命令：
-
-   ```bat
-   copy planets.example.json planets.json
-   ```
-
-4. 双击 `启动-太阳系.cmd`，或者：
+3. 双击 `启动-太阳系.cmd`，或者：
 
    ```bat
    python launcher.py --port 8799
    ```
 
-5. 浏览器打开 <http://127.0.0.1:8799>。
+4. 浏览器打开 <http://127.0.0.1:8799>。
+
+还没有 `planets.json` 时页面会进入**欢迎向导**：一键「用示例星域开始」（生成 8 颗示例行星，占位目录在 `demo/`），
+或「选一个目录开始」（把你自己选的一个目录变成第一颗行星）。也可以先双击 `初始化配置.cmd`（等价于 `copy planets.example.json planets.json`）再启动。
 
 第一次打开是示例的 8 颗行星（工作台 / 本地服务 / 知识库 / 项目 / 素材 / 归档，外加柯伊伯带里的待启用、占位），
-挂在 `初始化配置.cmd` 建好的 `demo/` 占位目录下。把 `planets.json` 里的 `path` / `entry` 换成你自己的目录，
+挂在 `demo/` 占位目录下。把 `planets.json` 里的 `path` / `entry` 换成你自己的目录，
 或者进「编辑」模式在页面上改。试用完 `demo/` 可以整个删掉。
 
-`planets.json` 每台机器一份，`.gitignore` 已排除，不入库。
+`planets.json` 每台机器一份，`.gitignore` 已排除，不入库。想把它放到别的盘（不跟程序放一起）也可以：
+
+```bat
+python launcher.py --port 8799 --data-dir D:\solar-data
+python launcher.py --port 8799 --config D:\somewhere\planets.json
+```
+
+`--data-dir` 会把 `planets.json`、`_backups/`、`presets/`、`tex/` 和统计文件一起搬过去；`--config` 只换配置文件路径。
 
 ---
 
@@ -69,9 +73,12 @@ Homepage、Homer、Sun-Panel 那类工具管的是服务器 / NAS 上的网页�
 
 **中枢设置**：新建 / 编辑 / 隐藏 / 锁定 / 删除行星，改星系名称，切换配置预设（`presets/` 里一份就是整套配置），看打开统计（最近 20 次耗时的中位数 / 最快 / 最慢，只记本机）。
 隐藏的行星从星图、列表、搜索里消失；锁定的行星只读、不能删、轨道位置不动。
-配置文件坏了或丢了时，页面会给恢复面板，可以从自动备份里恢复；「中枢设置」里还有「健康检查（路径）」（只读列出失效的路径绑定，确认后才移除）和「使用统计（本机）」（可关闭 / 清空 / 导出，只存本机，不记搜索词和路径）。
 
 **编辑模式**：抽屉里直接改字段；拖行星改轨（轨道内 = 同级换序，拖出柯伊伯带 = 流放），锁定的拖不动；外观能调光晕、纹理、行星环、次色，还能贴自己的图。
+新建行星时，目录 / 文件可以用「选择目录… / 选择文件…」直接挑，路径边填边校验（存在 / 是不是目录 / 在不在 `root` 内）；还提供「静态目录 / 静态 HTML 页 / 本地服务」三个快速模板。
+
+**列表增强**：搜索按「名称 > 别名 > 路径 / 备注」加权；勾上「最近常用优先」按最近打开与打开次数排序；两个行星共用同一路径时会在列表里标「重复路径」。
+行星还可以配一个可选的 `healthUrl`：端口在线后再请求一次这个地址，返回 200–399 才算可用，否则状态显示「不可用（端口亮但页面不可用）」。默认不配，只看端口。
 
 **星球视图**：预览模式双击行星（或抽屉里「进入星球 →」）进 WebGL 球体——拖动旋转、滚轮缩放、`Esc` 退出；球面上有主城点和子卫星轨道，点卫星点就打开那颗卫星。不支持 WebGL 时自动换成静态球。
 
@@ -92,7 +99,6 @@ python launcher.py --port 8799 --lan
 开启后监听 `0.0.0.0`，手机连同一个 Wi-Fi，打开 `http://<电脑的局域网IP>:8799/`，填电脑窗口里打印的 6 位口令（12 小时有效，连错 5 次锁 60 秒）。
 
 手机端只能看和「让电脑打开」，写操作一律 403；编辑、拖拽、黑洞世界只在电脑上出现。
-手机端默认只能打开目录 / 文件 / 网页类入口；启动命令类入口要在 `planets.json` 顶层的 `remote.allow` 里显式列出 ID 才放行。
 
 ---
 
@@ -131,6 +137,7 @@ python launcher.py --port 8799 --lan
 | `aliases` | 否 | 搜索别名 |
 | `note` | 否 | 备注（悬停 / 详情里显示） |
 | `look` | 否 | 外观覆盖 `{glow, pattern, ring, color2, custom}`；`custom` 是贴图 `tex/<id>.png|jpg|webp` |
+| `healthUrl` | 否 | 可选健康检查地址（http/https）：端口在线后再请求一次，200–399 才算可用；不配只看端口 |
 | `hidden` | 否 | `true` 时从星图、列表、搜索里消失 |
 | `locked` | 否 | `true` 时只读、禁止删除、轨道位置不动 |
 | `exile` / `exiledAt` | 否 | 流放标记与时间（黑洞世界 › 流放区可召回） |
@@ -153,15 +160,14 @@ python launcher.py --port 8799 --lan
 
 - 启动器只监听 `127.0.0.1`，不对外暴露；跨源白名单按实际端口动态生成。
 - 不接受前端传来的任意路径：要打开的路径必须先出现在 `planets.json` 里，启动器按白名单校验；预设切换也只认白名单文件名。
-- 编辑只写白名单字段，写盘前自动备份到 `_backups/`（留最近 10 份），备份失败就中止写入；用临时文件替换避免写坏。
-- 配置带版本号，两个窗口不会互相覆盖；同一时间只允许一个启动器实例；页面带四个基础安全响应头。
+- 编辑只写白名单字段，写盘前自动备份到 `_backups/`（留最近 10 份），用临时文件替换避免写坏。
 - 贴图上传只收 dataUrl（PNG / JPEG / WebP，解码后 ≤512KB，验魔术字节），只写 `tex/<id>.<ext>`。
-- 手机端（`--lan`）：默认关；开启后写操作一律 403，6 位口令换 HttpOnly Cookie（12 小时，按 IP 连错 5 次锁 60 秒）；
-  手机端拿不到本机路径、命令与备注。
+- 手机端（`--lan`）：默认关；开启后写操作一律 403，6 位口令换 HttpOnly Cookie（12 小时，连错 5 次锁 60 秒）。
 - 锁定的行星拒绝编辑、删除、拖拽（409）。
-- 没有账号、没有遥测、没有网络请求；`recent-opens.json`、`open-metrics.json`、`usage-events.json` 只存本机。
+- 没有账号、没有遥测、没有网络请求；`recent-opens.json`、`open-metrics.json` 只存本机。
 
 风险提示：`cmd+web` / `cmd` 入口会执行配置里写的脚本路径。**不要拿别人给的 `planets.json` 直接跑。**
+完整的信任边界与漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
 本地服务「只认配置里出现过的路径」属通用安全模式（CWE-22 / OWASP Path Traversal），实现参照了作者另一个本地项目；其余代码为作者原创，页面不引外链资源，各文件头标了 `SPDX-License-Identifier: MIT`。
 
@@ -171,16 +177,17 @@ python launcher.py --port 8799 --lan
 
 ```
 solar-system-hub/
-├─ launcher.py              # 本地服务：静态页 + 白名单接口 + 端口探活
-├─ index.html               # 单页星图骨架（无构建、无框架）
-├─ solar-system.css         # 界面样式与主题配色
-├─ solar-system.js          # 星图渲染、行星交互与中枢设置
+├─ launcher.py                 # 本地服务：静态页 + 白名单接口 + 端口探活
+├─ index.html / .css / .js  # 单页星图（无构建、无框架）
 ├─ 启动-太阳系.cmd           # Windows 一键启动
 ├─ 初始化配置.cmd            # 首次生成 planets.json（从示例复制）
 ├─ planets.example.json     # 配置示例
+├─ CONTRIBUTING.md          # 参与贡献：边界、跑测试、提交与 PR 约定
+├─ SECURITY.md              # 信任边界与漏洞报告方式
+├─ CHANGELOG.md             # 各版本变化（人话版）
 ├─ tests/                   # 标准库 unittest（含 web-smoke/手测清单.md）
 ├─ tools/                   # check_version.py 版本一致性 + package_release.py 打包
-├─ .github/                 # CI 工作流（Windows 下编译检查、单元测试、版本一致性）
+├─ .github/                 # CI 工作流 + Issue / PR 模板
 └─ docs/                    # README 用图：demo.gif 演示动图 + 3 张界面截图
 
 运行时生成、不入库：planets.json（你自己的配置）、demo/、presets/、tex/、_backups/、recent-opens.json、open-metrics.json、usage-events.json、dist/
@@ -191,7 +198,7 @@ solar-system-hub/
 ## 常见问题
 
 **页面顶部出现红条「版本不一致，请重启启动器」？**
-`launcher.py`、`solar-system.js`、`index.html` 三处版本号必须一致（当前都是 v0.1.6）。关掉终端重新双击 `启动-太阳系.cmd`。
+`launcher.py`、`solar-system.js`、`index.html` 三处版本号必须一致（当前都是 v0.1.7）。关掉终端重新双击 `启动-太阳系.cmd`。
 
 **行星不亮？** `status: service` 的行星靠 `entry.url` 探活（超时 0.35s）。服务没起或端口不对就显示离线。
 
@@ -203,7 +210,7 @@ solar-system-hub/
 
 ## 贡献
 
-发现 BUG 或想加功能，直接提 [Issue](https://github.com/reayue/solar-system-hub/issues)；想提 PR 前先在 Issue 里说一声。
+发现 BUG 或想加功能，直接提 [Issue](https://github.com/reayue/solar-system-hub/issues)；想提 PR 前先在 Issue 里说一声，细节看 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题看 [SECURITY.md](SECURITY.md)。
 
 验证只用标准库，不需要装任何东西：
 
@@ -213,7 +220,7 @@ python tools/check_version.py
 node --check solar-system.js
 ```
 
-界面交互按 `tests/web-smoke/手测清单.md` 手测；发行打包用 `python tools/package_release.py`（生成便携 ZIP + SHA-256 到 `dist/`）。
+界面交互按 `tests/web-smoke/手测清单.md` 手测。发行打包用 `python tools/package_release.py`（生成便携 ZIP + SHA-256 到 `dist/`）。
 
 ## English
 
