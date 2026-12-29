@@ -41,6 +41,27 @@
   </div>
 </section>
 
+<section class="welcome" id="welcome" hidden aria-labelledby="welcome-title">
+  <div class="welcome-card">
+    <h2 id="welcome-title">欢迎使用太阳系</h2>
+    <p class="welcome-desc">还没有配置文件 planets.json。第一次使用，选一种方式开始：</p>
+    <div class="welcome-actions">
+      <button type="button" class="btn btn-primary" id="welcome-example">用示例星域开始</button>
+      <span class="welcome-hint">生成 8 颗示例行星（放在 demo/ 占位目录），先看看效果</span>
+    </div>
+    <div class="welcome-pick">
+      <label for="welcome-dir">或者，选一个你自己的目录作为第一颗行星：</label>
+      <div class="welcome-pick-row">
+        <input id="welcome-dir" name="dir" type="text" autocomplete="off" spellcheck="false" placeholder="例如 D:\Projects\知识库…">
+        <button type="button" class="btn" id="welcome-pick">选择目录…</button>
+        <button type="button" class="btn btn-primary" id="welcome-create">用这个目录开始</button>
+      </div>
+      <p class="welcome-hint">会生成一份新的 planets.json（一个目录入口 = 一颗行星）；之后可以在「编辑」模式里继续添加，不会动你磁盘上的文件。</p>
+    </div>
+    <p class="welcome-msg" id="welcome-msg" role="alert"></p>
+  </div>
+</section>
+
 <div class="app" id="app">
   <header class="topbar">
     <div class="brand">
@@ -56,7 +77,7 @@
         <span class="led" aria-hidden="true"></span>
         <span class="txt" id="launcher-text">启动器连接中…</span>
       </span>
-      <span class="app-ver" id="app-ver" title="页面版本">v0.1.6 Build-261227.20</span>
+      <span class="app-ver" id="app-ver" title="页面版本">v0.1.7 Build-261229.21</span>
       <label class="switch" for="chk-gravity">
         <input type="checkbox" id="chk-gravity">
         <span>引力线</span>
@@ -89,7 +110,7 @@
         <button type="button" class="btn" id="more-refresh">刷新状态</button>
         <button type="button" class="btn" id="more-list">列表与搜索</button>
         <button type="button" class="btn" id="more-narrow" aria-pressed="false">全屏列表</button>
-        <p class="more-ver" id="more-ver">v0.1.6 Build-261227.20</p>
+        <p class="more-ver" id="more-ver">v0.1.7 Build-261229.21</p>
       </div>
     </div>
   </header>
@@ -173,6 +194,10 @@
           <label class="check" for="chk-only-lit">
             <input type="checkbox" id="chk-only-lit">
             <span>只看已点亮</span>
+          </label>
+          <label class="check" for="chk-sort-recent">
+            <input type="checkbox" id="chk-sort-recent">
+            <span>最近常用优先</span>
           </label>
         </div>
       </div>
