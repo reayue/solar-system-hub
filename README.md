@@ -1,4 +1,4 @@
-# 太阳系
+# solar-system-hub
 
 ![太阳系运行效果：行星绕太阳公转，悬停看状态，点开直达](docs/demo.gif)
 
@@ -11,7 +11,7 @@
 - 配置即数据：一颗行星 = `planets.json` 里一条记录。
 - 可离线：页面不引 CDN / 字体 / 外链资源。
 
-> 当前版本 **v0.1.5**（Windows 10/11 + Python 3.9+）
+> 当前版本 **v0.1.6**（Windows 10/11 + Python 3.9+）
 
 界面截图（示例星域，也就是 `初始化配置.cmd` 建出来的那 8 颗行星）：
 
@@ -40,7 +40,7 @@ Homepage、Homer、Sun-Panel 那类工具管的是服务器 / NAS 上的网页�
 4. 双击 `启动-太阳系.cmd`，或者：
 
    ```bat
-   python 启动器.py --port 8799
+   python launcher.py --port 8799
    ```
 
 5. 浏览器打开 <http://127.0.0.1:8799>。
@@ -69,6 +69,7 @@ Homepage、Homer、Sun-Panel 那类工具管的是服务器 / NAS 上的网页�
 
 **中枢设置**：新建 / 编辑 / 隐藏 / 锁定 / 删除行星，改星系名称，切换配置预设（`presets/` 里一份就是整套配置），看打开统计（最近 20 次耗时的中位数 / 最快 / 最慢，只记本机）。
 隐藏的行星从星图、列表、搜索里消失；锁定的行星只读、不能删、轨道位置不动。
+配置文件坏了或丢了时，页面会给恢复面板，可以从自动备份里恢复；「中枢设置」里还有「健康检查（路径）」（只读列出失效的路径绑定，确认后才移除）和「使用统计（本机）」（可关闭 / 清空 / 导出，只存本机，不记搜索词和路径）。
 
 **编辑模式**：抽屉里直接改字段；拖行星改轨（轨道内 = 同级换序，拖出柯伊伯带 = 流放），锁定的拖不动；外观能调光晕、纹理、行星环、次色，还能贴自己的图。
 
@@ -85,12 +86,13 @@ Homepage、Homer、Sun-Panel 那类工具管的是服务器 / NAS 上的网页�
 ## 手机端（同一 Wi-Fi 只读遥控，默认关）
 
 ```bat
-python 启动器.py --port 8799 --lan
+python launcher.py --port 8799 --lan
 ```
 
 开启后监听 `0.0.0.0`，手机连同一个 Wi-Fi，打开 `http://<电脑的局域网IP>:8799/`，填电脑窗口里打印的 6 位口令（12 小时有效，连错 5 次锁 60 秒）。
 
 手机端只能看和「让电脑打开」，写操作一律 403；编辑、拖拽、黑洞世界只在电脑上出现。
+手机端默认只能打开目录 / 文件 / 网页类入口；启动命令类入口要在 `planets.json` 顶层的 `remote.allow` 里显式列出 ID 才放行。
 
 ---
 
@@ -151,11 +153,13 @@ python 启动器.py --port 8799 --lan
 
 - 启动器只监听 `127.0.0.1`，不对外暴露；跨源白名单按实际端口动态生成。
 - 不接受前端传来的任意路径：要打开的路径必须先出现在 `planets.json` 里，启动器按白名单校验；预设切换也只认白名单文件名。
-- 编辑只写白名单字段，写盘前自动备份到 `_backups/`（留最近 10 份），用临时文件替换避免写坏。
+- 编辑只写白名单字段，写盘前自动备份到 `_backups/`（留最近 10 份），备份失败就中止写入；用临时文件替换避免写坏。
+- 配置带版本号，两个窗口不会互相覆盖；同一时间只允许一个启动器实例；页面带四个基础安全响应头。
 - 贴图上传只收 dataUrl（PNG / JPEG / WebP，解码后 ≤512KB，验魔术字节），只写 `tex/<id>.<ext>`。
-- 手机端（`--lan`）：默认关；开启后写操作一律 403，6 位口令换 HttpOnly Cookie（12 小时，连错 5 次锁 60 秒）。
+- 手机端（`--lan`）：默认关；开启后写操作一律 403，6 位口令换 HttpOnly Cookie（12 小时，按 IP 连错 5 次锁 60 秒）；
+  手机端拿不到本机路径、命令与备注。
 - 锁定的行星拒绝编辑、删除、拖拽（409）。
-- 没有账号、没有遥测、没有网络请求；`recent-opens.json`、`open-metrics.json` 只存本机。
+- 没有账号、没有遥测、没有网络请求；`recent-opens.json`、`open-metrics.json`、`usage-events.json` 只存本机。
 
 风险提示：`cmd+web` / `cmd` 入口会执行配置里写的脚本路径。**不要拿别人给的 `planets.json` 直接跑。**
 
@@ -167,14 +171,19 @@ python 启动器.py --port 8799 --lan
 
 ```
 solar-system-hub/
-├─ 启动器.py                 # 本地服务：静态页 + 白名单接口 + 端口探活
-├─ 太阳系.html / .css / .js  # 单页星图（无构建、无框架）
+├─ launcher.py              # 本地服务：静态页 + 白名单接口 + 端口探活
+├─ index.html               # 单页星图骨架（无构建、无框架）
+├─ solar-system.css         # 界面样式与主题配色
+├─ solar-system.js          # 星图渲染、行星交互与中枢设置
 ├─ 启动-太阳系.cmd           # Windows 一键启动
 ├─ 初始化配置.cmd            # 首次生成 planets.json（从示例复制）
 ├─ planets.example.json     # 配置示例
-└─ docs/                    # README 用图：demo.gif 演示动图 + 3 张界面截图（shot-starmap / shot-planetview / shot-blackhole）
+├─ tests/                   # 标准库 unittest（含 web-smoke/手测清单.md）
+├─ tools/                   # check_version.py 版本一致性 + package_release.py 打包
+├─ .github/                 # CI 工作流（Windows 下编译检查、单元测试、版本一致性）
+└─ docs/                    # README 用图：demo.gif 演示动图 + 3 张界面截图
 
-运行时生成、不入库：planets.json（你自己的配置）、demo/、presets/、tex/、_backups/、recent-opens.json、open-metrics.json
+运行时生成、不入库：planets.json（你自己的配置）、demo/、presets/、tex/、_backups/、recent-opens.json、open-metrics.json、usage-events.json、dist/
 ```
 
 ---
@@ -182,7 +191,7 @@ solar-system-hub/
 ## 常见问题
 
 **页面顶部出现红条「版本不一致，请重启启动器」？**
-`启动器.py`、`太阳系.js`、`太阳系.html` 三处版本号必须一致（当前都是 v0.1.5）。关掉终端重新双击 `启动-太阳系.cmd`。
+`launcher.py`、`solar-system.js`、`index.html` 三处版本号必须一致（当前都是 v0.1.6）。关掉终端重新双击 `启动-太阳系.cmd`。
 
 **行星不亮？** `status: service` 的行星靠 `entry.url` 探活（超时 0.35s）。服务没起或端口不对就显示离线。
 
@@ -194,7 +203,17 @@ solar-system-hub/
 
 ## 贡献
 
-发现 BUG 或想加功能，直接提 [Issue](https://github.com/reayue/solar-system-hub/issues)；想提 PR 前先在 Issue 里说一声。项目没有测试脚本，验证方式就是本地起启动器点一遍。
+发现 BUG 或想加功能，直接提 [Issue](https://github.com/reayue/solar-system-hub/issues)；想提 PR 前先在 Issue 里说一声。
+
+验证只用标准库，不需要装任何东西：
+
+```bat
+python -m unittest discover -s tests -v
+python tools/check_version.py
+node --check solar-system.js
+```
+
+界面交互按 `tests/web-smoke/手测清单.md` 手测；发行打包用 `python tools/package_release.py`（生成便携 ZIP + SHA-256 到 `dist/`）。
 
 ## English
 
