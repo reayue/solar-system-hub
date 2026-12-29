@@ -3,8 +3,8 @@
   'use strict';
 
   var NS = 'http://www.w3.org/2000/svg';
-  var APP_VERSION = '0.1.5';
-  var APP_BUILD = 'Build-261225.15';
+  var APP_VERSION = '0.1.6';
+  var APP_BUILD = 'Build-261227.20';
   var VERSION_LABEL = 'v' + APP_VERSION + ' ' + APP_BUILD;
   var CX = 500;
   var CY = 500;
@@ -29,10 +29,13 @@
   var SUN_DBLCLICK_DELAY_MS = 180;
   var KUIPER_KEY = 'solar.kuiper';
   var TOOLBAR_KEY = 'solar.toolbar';
-  var PV_SAT_KEY = 'solar.pvsat';       // 批 12 修补：星球视图子卫星点大小（px）
-  var PV_SAT_MIN = 8;
-  var PV_SAT_MAX = 32;
-  var PV_SAT_DEFAULT = 16;
+  var ORBIT_PAUSE_KEY = 'solar.pause';   // 「暂停公转」总开关（批 17 R4-15）
+  var HOVER_PAUSE_KEY = 'solar.hoverpause';   // 「悬停暂停公转」可选项，默认关（批 17 修补）
+  var PV_SAT_KEY = 'solar.pvsat';       // 星球视图子卫星点大小默认值（px）
+  var SAT_SIZES_KEY = 'solar.satsizes'; // 星球视图单颗卫星点大小覆盖（JSON：{"行星id:卫星id": px}，批 17 修补）
+  var PV_SAT_MIN = 12;                  // 批 17 修补：下限 12px
+  var PV_SAT_MAX = 64;                  // 批 17 修补：上限放大到 64px
+  var PV_SAT_DEFAULT = 32;              // 批 17 修补：默认 32px
   var STAR_CELL = 500;            // 星空按 500×500 世界坐标分格：同格星点恒定，缩放/平移不重排
   var STAR_PER_CELL = 35;         // 每格星数（约 0.00014 颗/世界坐标平方，与原基视野密度一致）
 
@@ -53,6 +56,8 @@
     tool: 'select',
     toolbarOn: false,
     satSize: PV_SAT_DEFAULT,
+    satSizes: {},          // 单颗卫星点大小覆盖（键 "行星id:卫星id" → px，批 17 修补）
+    hoverPauseOn: false,   // 悬停 / 聚焦暂停公转：默认关，用户可在中枢设置打开（批 17 修补）
     pan: null,
     panMoved: false,
     panEndAt: 0,
@@ -87,9 +92,12 @@
     watching: new Map(),
     pollTimer: 0,
     refreshing: null,
+    refreshingForce: null,   // 手动「刷新状态」单独的 promise，不与轮询共用（批 17 R4-12）
+    statusStale: null,       // /api/status 失败时记 { at, reason }，保留上一份数据（批 17 R4-12）
     resizeRaf: 0,
     mode: 'run',
     remote: false,
+    remoteAllow: [],
     touchUi: false,
     zoomTouched: false,
     pinch: null,
@@ -97,18 +105,29 @@
     gateShown: false,
     drawer: null,
     drawerStatusEl: null,
+    drawerTrigger: null,     // 打开抽屉前的焦点元素，关闭时回焦（批 17 R4-14）
+    editDirty: false,        // 编辑表单有未保存修改（批 17 R4-13）
+    leaveBox: null,          // 编辑未保存就地确认条（.confirm-box，批 17 R4-13）
+    visibleCount: -1,        // 列表最终可见行数，计数 / 空状态 / aria-live 共用（批 17 R4-17）
+    pathsBad: [],            // 路径健康检查结果（/api/state 的 pathsBad[]，批 18 R4-20）
+    usageEnabled: true,      // 使用统计是否开启（服务端 usage-events.json 的 enabled，批 19 R4-21）
+    usageEvents: [],         // 使用统计事件（GET /api/usage，设置页查看 / 导出）
+    lastUsageQ: '',          // 上一次记过 search 事件的关键词（去重，不存词）
+    orbitPaused: false,      // 「暂停公转」总开关（localStorage solar.pause，R4-15）
+    hoverPause: new Set(),   // 悬停 / 键盘聚焦暂停公转的行星 id 集合（R4-15）
+    bhConfirmFocus: null,    // 黑洞世界内确认框的触发按钮（Esc 关确认后回焦，R4-14）
     draftSats: [],
     entryDraft: {},
     planetView: null,
     pvClickTimer: 0,
     pvClickId: null,
     kuiperTimer: 0,
-    drag: null,          // 批 9：拖拽改轨（编辑模式按住星球拖）
-    dragEndAt: 0,        // 批 9：刚拖完 300ms 内拦 click（不误开抽屉）
-    fx: null,            // 批 9：落位 / 回弹 / 流放飞出 的逐帧位置
-    exileBox: null,      // 批 9：就地流放确认条
-    dropBox: null,       // 批 10：就地「丢入黑洞」确认条
-    bh: { view: false, tab: 'trash' },   // 批 10：黑洞世界（同页全屏视图）
+    drag: null,          // 拖拽改轨（编辑模式按住星球拖）
+    dragEndAt: 0,        // 刚拖完 300ms 内拦 click（不误开抽屉）
+    fx: null,            // 落位 / 回弹 / 流放飞出 的逐帧位置
+    exileBox: null,      // 就地流放确认条
+    dropBox: null,       // 就地「丢入黑洞」确认条
+    bh: { view: false, tab: 'trash' },   // 黑洞世界（同页全屏视图）
     bhDock: { shown: false, hideTimer: 0, dustRaf: 0, dustPhase: 0, fast: false, pulseTimer: 0 }
   };
 
@@ -116,9 +135,10 @@
   var verBannerEl, appVerEl;
   var zoomTrackEl, zoomThumbEl, zoomValEl, chkKuiper, kuiperLabelEl, moreKuiperLabel;
   var moreBtn, morePanelEl, moreGravity, moreKuiper, moreRefresh, moreList, moreNarrow, moreVer;
+  var chkOrbitPause, moreOrbitPause;
   var pvEl, pvGlobeEl, pvCanvas, pvSvgEl, pvNameEl, pvSubEl, pvHintEl, pvNoglEl, pvOpenBtn, pvResetBtn, pvBackBtn, pvSpinBtn;
   var pvSkyEl, pvGlowEl, pvRingSvg, pvRingBackEl, pvRingFrontEl, pvRingFrontPoly, pvRingBackPoly, pvMobileEl;
-  var pvSatsSvg, pvMarkersEl, pvResEl, pvTipEl;   // 批 11：子卫星轨道 svg / 球面资源点层 / 左下 chips / 星球视图气泡
+  var pvSatsSvg, pvMarkersEl, pvResEl, pvTipEl;   // 子卫星轨道 svg / 球面资源点层 / 左下 chips / 星球视图气泡
   var toolBarEl, toolBtns = [];
   var dragHintEl;
   var bhDockEl, bhWorldEl, bhListEl, bhBlankEl, bhCountTrash, bhCountExile, bhTabTrash, bhTabExile, bhEmptyBtn, bhBackBtn;
@@ -156,8 +176,7 @@
     return p.tier === 'draft' || !p.entry || !p.entry.type || p.entry.type === 'none';
   }
 
-  /* 批 3：隐藏项只在「中枢设置」里可见，星图 / 列表 / 搜索 / 最近打开全部按可见名单过滤
-     批 9：流放（exile）同样不出现；仍保留在 planets.json 里，可在黑洞世界 › 流放区召回（批 10） */
+  /* 隐藏项只在「中枢设置」里可见，星图 / 列表 / 搜索 / 最近打开全部按可见名单过滤；流放（exile）同样不出现，仍保留在 planets.json 里，可在黑洞世界 › 流放区召回 */
   function visPlanets() {
     return state.planets.filter(function (p) { return !p.hidden && !p.exile; });
   }
@@ -274,7 +293,7 @@
     }
   }
 
-  /* 批 12：自定义贴图（材质球）——主图 bodyG 里底圆之后、纹理之前铺一张方图，裁在圆内随自转；不接 <pattern> */
+  /* 自定义贴图（材质球）——主图 bodyG 里底圆之后、纹理之前铺一张方图，裁在圆内随自转；不接 <pattern> */
   function appendLookTexture(parent, p, pr, lk) {
     if (!lk.custom) return;
     var img = svgEl('image', {
@@ -290,9 +309,9 @@
     parent.appendChild(img);
   }
 
-  var texBallSeq = 0;   // 2026-12-26 修补：材质球 clipPath 的唯一序号（多处同时画不互抢 clip）
+  var texBallSeq = 0;   // 材质球 clipPath 的唯一序号（多处同时画不互抢 clip）
 
-  /* 批 12：编辑抽屉「贴图」块的 72×72 材质球预览（实时反映 色 / 纹理 / 贴图 / 行星环 / 光晕） */
+  /* 编辑抽屉「贴图」块的 72×72 材质球预览（实时反映 色 / 纹理 / 贴图 / 行星环 / 光晕） */
   function drawTexBall(host, p) {
     if (!host) return;
     host.textContent = '';
@@ -327,13 +346,19 @@
     return DEFAULT_COLOR[p.tier] || DEFAULT_COLOR.standard;
   }
 
-  /* ---------- 状态语义：状态只有 在线 / 离线 / 未点亮 / 未知（启动中是过程态） ---------- */
+  /* 状态语义：只有 在线 / 离线 / 未点亮 / 未知（启动中是过程态） */
 
   function statusOf(p, rt, job) {
     if (job && job.state === 'starting') return { text: '启动中', kind: 'busy', hint: '正在拉起服务，稍候' };
     if (!p.entry || p.tier === 'draft') return { text: '未点亮', kind: 'draft', hint: '空目录或尚未启用' };
     var e = p.entry;
     if (e.type === 'unknown') return { text: '未知', kind: 'unknown', hint: '入口还没核对，先在 planets.json 里补齐' };
+    if (typeof rt === 'string') {   // 手机端只拿状态枚举（up / down / unknown / draft / error）
+      if (rt === 'up') return { text: '在线', kind: 'up', hint: e.url ? '服务在运行' : '本地入口可用' };
+      if (rt === 'down') return { text: '离线', kind: 'down', hint: e.url ? '服务没在运行' : '入口当前不可用' };
+      if (rt === 'error') return { text: '未知', kind: 'unknown', hint: '状态暂时拿不到，稍后再看' };
+      return { text: '未知', kind: 'unknown', hint: '状态未知' };
+    }
     if (rt && rt.exists === false) return { text: '离线', kind: 'down', hint: '配置路径不存在' };
     if (e.url) {
       if (rt && rt.up === true) return { text: '在线', kind: 'up', hint: '服务在运行' };
@@ -358,7 +383,26 @@
     return { label: ENTRY_LABEL[e.type] || e.type, hint: ENTRY_HINT[e.type] || e.type };
   }
 
-  /* ---------- 视野与缩放 ---------- */
+  /* 手机端按 ID 授权——默认只放行目录 / 文件 / 网页入口，remote.allow 里的 ID 可遥控 */
+  function remoteOpenAllowed(p) {
+    if (!p) return false;
+    if ((state.remoteAllow || []).indexOf(p.id) !== -1) return true;
+    var t = p.entry && p.entry.type;
+    return t === 'folder' || t === 'file' || t === 'url';
+  }
+
+  function remoteSunAllowed() {
+    if ((state.remoteAllow || []).indexOf('sun') !== -1) return true;
+    var sd = state.cfg && state.cfg.sun && state.cfg.sun.dblclick;
+    var t = sd && sd.type;
+    return t === 'folder' || t === 'file' || t === 'url';
+  }
+
+  function isRemoteBlocked(p) {
+    if (!state.remote || !p) return false;
+    if (!p.entry || !p.entry.type || p.entry.type === 'unknown') return false;
+    return !remoteOpenAllowed(p);
+  }
 
   /* 星点按世界坐标分格生成：同一格的种子只取格子坐标，换视野/缩放/平移只换「画哪些格子」，
      不会重新随机，也不会只覆盖固定一块；视野外扩半格做缓冲，拖动补格不突兀 */
@@ -403,7 +447,7 @@
     }
   }
 
-  /* 2026-12-24 批 6：缩放滑块（自定义 pointer 滑块）状态同步 */
+  /* 缩放滑块（自定义 pointer 滑块）状态同步 */
   function zoomTrackFraction(z) {
     return clamp((z - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN), 0, 1);
   }
@@ -467,7 +511,7 @@
   /* 全图 fit：算出 zoom=1 时的基准视野；中心点回到世界中心 */
   function fitViewBox() {
     var rect = stage.getBoundingClientRect();
-    state.stageRect = null;     // 批 10：舞台尺寸变了（抽屉开合 / 窗口缩放 / 手机顶栏折叠）→ 缓存的 rect 作废
+    state.stageRect = null;     // 舞台尺寸变了（抽屉开合 / 窗口缩放 / 手机顶栏折叠）→ 缓存的 rect 作废
     var w = Math.max(1, rect.width);
     var h = Math.max(1, rect.height);
     var ratio = w / h;
@@ -517,8 +561,6 @@
     return rect.width && rect.width <= 620 ? 1.5 : 1;
   }
 
-  /* ---------- 2026-12-23 增补：视图工具（选取 V / 手形 H）+ 中键拖动平移 ---------- */
-
   /* 工具栏、缩放刻度等界面控件上的指针事件不当作画布操作 */
   function isChromeTarget(ev) {
     return !!(ev.target && ev.target.closest && ev.target.closest('.zoom-ctl, .tool-bar, .bh-dock'));
@@ -548,21 +590,95 @@
     try { window.localStorage.setItem(TOOLBAR_KEY, state.toolbarOn ? '1' : '0'); } catch (e) { /* 隐私模式忽略 */ }
   }
 
-  /* 2026-12-26 批 12 修补：星球视图子卫星点大小（默认 16px，可调 8–32px，存本机 localStorage） */
+  /* 批 17 修补：子卫星点大小（默认 32px，可调 12–64px）——
+     - 默认值存 solar.pvsat（中枢设置 / 星球视图「全部卫星 · 默认」共用）
+     - 每颗卫星可单独覆盖，存 solar.satsizes（键 "行星id:卫星id"）
+     - 都只影响本机显示（localStorage），不改 planets.json */
   function applyPvSatSize() {
     if (!document.documentElement) return;
     document.documentElement.style.setProperty('--pv-sat-dot', state.satSize + 'px');
   }
 
-  function setPvSatSize(v) {
+  function setPvSatSize(v, silent) {
     var n = Math.round(Number(v));
     if (!isFinite(n)) n = PV_SAT_DEFAULT;
     state.satSize = clamp(n, PV_SAT_MIN, PV_SAT_MAX);
     try { window.localStorage.setItem(PV_SAT_KEY, String(state.satSize)); } catch (e) { /* 隐私模式忽略 */ }
     applyPvSatSize();
+    if (state.planetView) pvSatPanelSync();
+    var uiRange = document.getElementById('ui-sat-size');
+    if (uiRange && Number(uiRange.value) !== state.satSize) {
+      uiRange.value = String(state.satSize);
+      var uiOut = document.querySelector('output[for="ui-sat-size"]');
+      if (uiOut) uiOut.textContent = String(state.satSize);
+    }
+    if (!silent && state.planetView) toast('子卫星默认大小：' + state.satSize + ' px', 1600);
   }
 
-  /* ---------- 2026-12-24 增补：手机触屏手势（双指缩放 / 单指平移 / 轻点仍算点击） ---------- */
+  function loadSatSizes() {
+    state.satSizes = {};
+    try {
+      var raw = window.localStorage.getItem(SAT_SIZES_KEY);
+      if (!raw) return;
+      var obj = JSON.parse(raw);
+      if (!obj || typeof obj !== 'object') return;
+      Object.keys(obj).forEach(function (k) {
+        var n = Math.round(Number(obj[k]));
+        if (isFinite(n)) state.satSizes[k] = clamp(n, PV_SAT_MIN, PV_SAT_MAX);
+      });
+    } catch (e) { state.satSizes = {}; }
+  }
+
+  function saveSatSizes() {
+    try { window.localStorage.setItem(SAT_SIZES_KEY, JSON.stringify(state.satSizes)); } catch (e) { /* 隐私模式忽略 */ }
+  }
+
+  function satSizeKey(pid, sid) { return String(pid) + ':' + String(sid); }
+
+  /* 某颗卫星当前生效的点径（px）：单独设定优先，否则跟随默认 */
+  function satSizeOf(pid, sid) {
+    var k = satSizeKey(pid, sid);
+    return Object.prototype.hasOwnProperty.call(state.satSizes, k) ? state.satSizes[k] : state.satSize;
+  }
+
+  function applySatDotStyle(dot, pid, sid) {
+    if (!dot || !dot.style) return;
+    var k = satSizeKey(pid, sid);
+    if (Object.prototype.hasOwnProperty.call(state.satSizes, k)) dot.style.setProperty('--pv-sat-dot', state.satSizes[k] + 'px');
+    else dot.style.removeProperty('--pv-sat-dot');
+  }
+
+  /* 单颗卫星大小：只改本机覆盖值 + 当前星球视图里的那颗点 + 面板读数 */
+  function setSatSizeOverride(pid, sid, v) {
+    var n = Math.round(Number(v));
+    if (!isFinite(n)) n = state.satSize;
+    n = clamp(n, PV_SAT_MIN, PV_SAT_MAX);
+    state.satSizes[satSizeKey(pid, sid)] = n;
+    saveSatSizes();
+    var pv = state.planetView;
+    if (pv) {
+      (pv.satEls || []).forEach(function (se) {
+        if (se && se.sat && se.sat.id === sid) applySatDotStyle(se.dot, pid, sid);
+      });
+    }
+    pvSatPanelSync();
+  }
+
+  /* 「本星球恢复默认」：清掉这颗行星全部单颗覆盖，回落到默认值 */
+  function clearSatSizesForPlanet(pid) {
+    var prefix = String(pid) + ':';
+    Object.keys(state.satSizes).forEach(function (k) {
+      if (k.indexOf(prefix) === 0) delete state.satSizes[k];
+    });
+    saveSatSizes();
+    var pv = state.planetView;
+    if (pv && pv.id === pid) {
+      (pv.satEls || []).forEach(function (se) { if (se && se.dot) se.dot.style.removeProperty('--pv-sat-dot'); });
+    }
+    pvSatPanelSync();
+  }
+
+  /* 手机触屏手势：双指缩放 / 单指平移 / 轻点仍算点击 */
 
   function touchDist(a, b) {
     var dx = a.x - b.x;
@@ -701,7 +817,7 @@
     if (pan.moved) state.panEndAt = Date.now();
   }
 
-  /* 手形工具下，点击星图不应触发星球打开（捕获阶段拦下）；批 9：刚拖完的 click 也拦（别误开抽屉） */
+  /* 手形工具下，点击星图不应触发星球打开（捕获阶段拦下）；刚拖完的 click 也拦（别误开抽屉） */
   function onStageClickCapture(ev) {
     if (isChromeTarget(ev)) return;
     if (ev.target && ev.target.closest && ev.target.closest('.stage-confirm')) return;   // 流放确认条按钮照常可点
@@ -718,8 +834,6 @@
       ev.stopPropagation(); ev.preventDefault();
     }
   }
-
-  /* ---------- 2026-12-25 批 9：拖拽改轨（同级变序插入）+ 流放太阳系之外 ---------- */
 
   var DRAG_THRESHOLD = 5;     // 鼠标移动超过 5px 才算拖（小于它仍是点击开抽屉）
   var DRAG_OUT_PAD = 12;      // 带外判定：指针世界半径 R ≥ kin − 12
@@ -762,7 +876,7 @@
     };
   }
 
-  /* 能拖：编辑模式 + 选取工具 + 主轨道 + 未锁定（手机只读 / 触屏 / 预览运行 / 手形工具都不参与） */
+  /* 能拖：编辑模式 + 选取工具 + 主轨道 + 未锁定（手机端 / 触屏 / 预览运行 / 手形工具都不参与） */
   function planetDragAllowed(p) {
     return !!(p && state.mode === 'edit' && state.tool === 'select' && !state.remote && !state.touchUi
       && !state.planetView && !isKuiper(p) && !p.hidden && !p.exile && !p.locked);
@@ -809,7 +923,7 @@
     var rect = (state.drag && state.drag.rect) ? state.drag.rect : stage.getBoundingClientRect();
     dragHintEl.style.left = (ev.clientX - rect.left) + 'px';
     dragHintEl.style.top = (ev.clientY - rect.top) + 'px';
-    // 批 10：指针贴近舞台底部时提示条翻到上方（否则被 .stage 的 overflow:hidden 裁掉）
+    // 指针贴近舞台底部时提示条翻到上方（否则被 .stage 的 overflow:hidden 裁掉）
     dragHintEl.classList.toggle('is-up', (ev.clientY - rect.top) > rect.height - 64);
     dragHintEl.hidden = false;
   }
@@ -876,7 +990,7 @@
     var p = state.byId.get(drag.id);
     var band = state.kuiperBand || { in: KUIPER_IN, out: KUIPER_OUT };
     var R = Math.sqrt(Math.pow(drag.x - CX, 2) + Math.pow(drag.y - CY, 2));
-    // 批 10：先看黑洞命中区（拖到底部 120px 内 → 入口提前滑入；落进命中区 → 张开态 + 「松手 → 丢入黑洞」）
+    // 先看黑洞命中区（拖到底部 120px 内 → 入口提前滑入；落进命中区 → 张开态 + 「松手 → 丢入黑洞」）
     var sRect = stageRectCached();
     if (drag.lastClientY >= sRect.bottom - BH_DRAG_ZONE) bhDockShow();
     if (bhDockHit(drag.lastClientX, drag.lastClientY)) {
@@ -968,7 +1082,7 @@
     state.drag = null;
     state.dragEndAt = Date.now();
     if (cancelled) { reboundPlanet(drag, 250); return; }
-    if (drag.overBH) { reboundPlanet(drag, 250); openDropConfirm(drag); return; }   // 批 10：丢入黑洞 → 就地确认条
+    if (drag.overBH) { reboundPlanet(drag, 250); openDropConfirm(drag); return; }   // 丢入黑洞 → 就地确认条
     var band = state.kuiperBand || { in: KUIPER_IN, out: KUIPER_OUT };
     var R = Math.sqrt(Math.pow(drag.x - CX, 2) + Math.pow(drag.y - CY, 2));
     if (R >= band.in - DRAG_OUT_PAD) {          // 带外松手 → 回弹 + 就地确认条
@@ -988,8 +1102,6 @@
     state.dragEndAt = Date.now();
     reboundPlanet(drag, 250);
   }
-
-  /* ---------- 落位动画 / 轨道补位动画 / 逐帧位置 ---------- */
 
   function cancelFx() {
     if (!state.fx) return;
@@ -1088,8 +1200,6 @@
     });
   }
 
-  /* ---------- 同级变序：落盘 + 乐观动画 + 撤销 ---------- */
-
   /* 把 tier 段内原有 orbit 值按升序重新一一分配给 newIds 的顺序（半径集合不变，只是换了主人） */
   function performReorder(tier, newIds, opts) {
     opts = opts || {};
@@ -1170,8 +1280,6 @@
     });
   }
 
-  /* ---------- 流放确认条（就地，不做全屏遮罩）+ 流放 ---------- */
-
   function closeExileConfirm() {
     if (state.exileBox && state.exileBox.el && state.exileBox.el.parentNode) {
       state.exileBox.el.parentNode.removeChild(state.exileBox.el);
@@ -1234,7 +1342,7 @@
         x1: CX + (rNow + 260) * Math.cos(ang), y1: CY + (rNow + 260) * Math.sin(ang),
         fade: true,
         done: function () {
-          if (state.drawer && state.drawer.planetId === id) closeDrawer();
+          if (state.drawer && state.drawer.planetId === id) { state.editDirty = false; closeDrawer(true); }
           if (state.selected === id) { state.selected = null; if (currentEl) currentEl.hidden = true; }
           applyConfig(data.config);
           if (state.drawer && state.drawer.type === 'settings') renderSettings();
@@ -1248,17 +1356,15 @@
     });
   }
 
-  /* ---------- 2026-12-25 批 10：黑洞入口（左下角）+ 丢入黑洞 + 黑洞世界（回收站 / 流放区） ---------- */
-
   var BH_HOT_ZONE = 72;       // 指针进入 .stage 最下 72px → 黑洞滑入
   var BH_DRAG_ZONE = 120;     // 拖拽中指针进入最下 120px → 提前滑入
   var BH_DUST_SPEC = [
     { a: 0.0, r: 0.95 }, { a: 1.3, r: 1.02 }, { a: 2.5, r: 0.82 }, { a: 3.7, r: 0.98 }, { a: 5.0, r: 0.78 }
   ];
 
-  /* 手机只读 / 触屏（没有 hover）→ 整个入口不出现 */
+  /* 批 17 R4-16（Q9）：只卡手机遥控（remote）—— 触屏 PC / 平板可进黑洞世界；手机端照旧不出现 */
   function bhAvailable() {
-    return !!(bhDockEl && !state.remote && !state.touchUi && !state.planetView);
+    return !!(bhDockEl && !state.remote && !state.planetView);
   }
 
   function bhApplyAvailability() {
@@ -1303,7 +1409,7 @@
     }, 900);
   }
 
-  /* 批 10：舞台 rect 缓存（pointermove 里不反复量布局；尺寸变化时 fitViewBox 会清掉缓存） */
+  /* 舞台 rect 缓存（pointermove 里不反复量布局；尺寸变化时 fitViewBox 会清掉缓存） */
   function stageRectCached() {
     if (!state.stageRect && stage) state.stageRect = stage.getBoundingClientRect();
     return state.stageRect;
@@ -1348,7 +1454,7 @@
       Array.prototype.forEach.call(dots, function (dot, i) {
         var sp = BH_DUST_SPEC[i % BH_DUST_SPEC.length];
         var ang = d.dustPhase + sp.a;
-        // 批 12 修补：尘粒沿新的吸积环圆周（r=15）外缘转，不再沿旧的扁椭圆
+        // 尘粒沿新的吸积环圆周（r=15）外缘转，不再沿旧的扁椭圆
         dot.setAttribute('cx', (34 + 17 * sp.r * Math.cos(ang)).toFixed(1));
         dot.setAttribute('cy', (32 + 17 * sp.r * Math.sin(ang)).toFixed(1));
       });
@@ -1488,7 +1594,7 @@
       suctionFx(id, function () {
         bhPulse();
         applyConfigTweened(data.config);
-        if (state.drawer && state.drawer.planetId === id) closeDrawer();
+        if (state.drawer && state.drawer.planetId === id) { state.editDirty = false; closeDrawer(true); }
         if (state.bh.view) renderBhWorld();
         toast('「' + p.name + '」已丢入黑洞 · 去黑洞世界可恢复', 8000, {
           label: '撤销',
@@ -1501,8 +1607,6 @@
       toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
     });
   }
-
-  /* ---------- 黑洞世界（同页全屏视图） ---------- */
 
   var bhPushed = false;
 
@@ -1524,7 +1628,7 @@
 
   function bhOpen(fromHash) {
     if (!bhWorldEl || state.bh.view) return;
-    if (state.remote || state.touchUi) return;       // 手机端不出现黑洞入口、也看不到黑洞世界（只读遥控红线）
+    if (state.remote) return;       // 手机端不出现黑洞入口、也看不到黑洞世界（不能改配置的红线）
     if (state.planetView) return;
     state.bh.view = true;
     state.bh.tab = 'trash';
@@ -1698,7 +1802,7 @@
     okBtn.type = 'button';
     okBtn.addEventListener('click', function () {
       okBtn.disabled = true;
-      postJson('/api/blackhole/purge', { key: key }, 10000).then(function (data) {
+      postJson('/api/blackhole/purge', { key: key, confirm: true }, 10000).then(function (data) {
         setLauncherOnline(true);
         if (!data || !data.ok) {
           okBtn.disabled = false;
@@ -1716,17 +1820,20 @@
     });
     var cancelBtn = el('button', 'mini-btn', '取消');
     cancelBtn.type = 'button';
-    cancelBtn.addEventListener('click', function () { box.remove(); });
+    cancelBtn.addEventListener('click', function () { box.remove(); restoreBhConfirmFocus(); });
     box.appendChild(okBtn);
     box.appendChild(cancelBtn);
+    var ae = document.activeElement;
+    state.bhConfirmFocus = (ae && bhWorldEl && bhWorldEl.contains(ae)) ? ae : null;
     row.appendChild(box);
+    try { cancelBtn.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
   }
 
   function bhEmptyConfirm() {
     var host = bhListEl ? bhListEl.parentNode : null;
     if (!host) return;
     var old = host.querySelector('.bh-empty-confirm');
-    if (old) { old.remove(); return; }
+    if (old) { old.remove(); state.bhConfirmFocus = null; return; }
     var trash = bhEntries(['dropped', 'deleted']);
     if (!trash.length) return;
     var box = el('div', 'confirm-box bh-empty-confirm');
@@ -1737,7 +1844,7 @@
     okBtn.type = 'button';
     okBtn.addEventListener('click', function () {
       okBtn.disabled = true;
-      postJson('/api/blackhole/empty', {}, 10000).then(function (data) {
+      postJson('/api/blackhole/empty', { confirm: true }, 10000).then(function (data) {
         setLauncherOnline(true);
         if (!data || !data.ok) {
           okBtn.disabled = false;
@@ -1755,10 +1862,12 @@
     });
     var cancelBtn = el('button', 'mini-btn', '取消');
     cancelBtn.type = 'button';
-    cancelBtn.addEventListener('click', function () { box.remove(); });
+    cancelBtn.addEventListener('click', function () { box.remove(); restoreBhConfirmFocus(); });
     box.appendChild(okBtn);
     box.appendChild(cancelBtn);
+    state.bhConfirmFocus = bhEmptyBtn;
     host.insertBefore(box, bhListEl);
+    try { cancelBtn.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
   }
 
   function bhSetTab(tab) {
@@ -1802,17 +1911,32 @@
     }
   }
 
-  function bhOnKey(ev) {
-    if (ev.key === 'Escape') { ev.preventDefault(); bhClose(); }
+  function restoreBhConfirmFocus() {
+    var t = state.bhConfirmFocus;
+    state.bhConfirmFocus = null;
+    if (!t || t.isConnected === false) return;
+    try { t.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
   }
 
-  /* ---------- 构建地图 ---------- */
+  /* 批 17 R4-14：确认框开着时 Esc 先关确认并回焦，再按一次才离开黑洞世界 */
+  function bhOnKey(ev) {
+    if (ev.key !== 'Escape') return;
+    ev.preventDefault();
+    var box = bhWorldEl ? bhWorldEl.querySelector('.confirm-box') : null;
+    if (box) {
+      box.remove();
+      restoreBhConfirmFocus();
+      return;
+    }
+    bhClose();
+  }
 
   function buildSky() {
     sky.innerHTML = '';
     state.orbits.clear();
     state.angles.clear();
     state.pos.clear();
+    state.hoverPause.clear();
     state.radialLines = [];
     layers = {};
 
@@ -1847,7 +1971,7 @@
     var sunDblHint = (sunCfg.dblclick && sunCfg.dblclick.type && sunCfg.dblclick.type !== 'none')
       ? (sunCfg.dblclick.vault ? ' · 双击＝文档库（' + sunCfg.dblclick.vault + '）' : ' · 双击＝打开文档库')
       : '';
-    sunTitle.textContent = (sunCfg.label || '中枢设置') + '：' + (sunCfg.note || '单击＝中枢设置') + sunDblHint;
+    sunTitle.textContent = (sunCfg.label || '中枢设置') + '：' + (sunCfg.note || (state.remote ? '手机端：只看状态 + 叫电脑打开；不能改配置' : '单击＝中枢设置')) + sunDblHint;
     layers.sun.appendChild(sunTitle);
     layers.sun.appendChild(svgEl('circle', { 'class': 'sun-core', cx: CX, cy: CY, r: 46 }));
     layers.sun.appendChild(svgEl('circle', { cx: CX, cy: CY, r: 28, fill: '#ffe9a8', opacity: '.85' }));
@@ -1941,7 +2065,7 @@
         r: (0.5 + rnd() * 1.1).toFixed(2),
         opacity: (0.18 + rnd() * 0.45).toFixed(2)
       });
-      dot.style.animationDelay = (0.02 + (a / (Math.PI * 2)) * 0.32).toFixed(3) + 's';   // 批 8：开启时沿圆周渐次淡入
+      dot.style.animationDelay = (0.02 + (a / (Math.PI * 2)) * 0.32).toFixed(3) + 's';   // 开启时沿圆周渐次淡入
       layer.appendChild(dot);
     }
     var label = svgEl('text', { 'class': 'kuiper-label', x: CX, y: (CY - kR + 4).toFixed(1) });
@@ -2033,14 +2157,14 @@
     if (layers.defs) layers.defs.appendChild(clip);
     var bodyG = svgEl('g', { 'class': 'body-art', 'clip-path': 'url(#' + clipId + ')' });
     bodyG.appendChild(svgEl('circle', { 'class': 'body', r: pr.toFixed(1), fill: planetColor(p) }));
-    appendLookTexture(bodyG, p, pr, lk);   // 批 12：自定义贴图（材质球）
+    appendLookTexture(bodyG, p, pr, lk);   // 自定义贴图（材质球）
     appendLookPattern(bodyG, p, pr, lk);
     core.appendChild(bodyG);
 
     // 自转标记（有纹理时弱化，避免盖住条纹 / 斑点）
     var spin = svgEl('g', { 'class': 'spin' });
     spin.style.setProperty('--spin', (9 + ((p.orbit || 1) * 2.2)).toFixed(1) + 's');
-    if (lk.pattern === 'plain' && !lk.custom) {   // 2026-12-26 修补：贴图已在球面上，不再叠自转高光点
+    if (lk.pattern === 'plain' && !lk.custom) {   // 贴图已在球面上，不再叠自转高光点
       spin.appendChild(svgEl('circle', { cx: (pr * 0.42).toFixed(1), cy: (-pr * 0.12).toFixed(1), r: (pr * 0.24).toFixed(1), fill: '#ffffff', opacity: '.42' }));
       spin.appendChild(svgEl('circle', { cx: (-pr * 0.42).toFixed(1), cy: (pr * 0.25).toFixed(1), r: (pr * 0.16).toFixed(1), fill: '#000000', opacity: '.26' }));
     }
@@ -2068,7 +2192,7 @@
 
     var orbit = state.orbits.get(p.id);
 
-    group.addEventListener('pointerdown', function (ev) { onPlanetDragDown(ev, p.id); });   // 批 9：编辑模式拖拽改轨
+    group.addEventListener('pointerdown', function (ev) { onPlanetDragDown(ev, p.id); });   // 编辑模式拖拽改轨
     group.addEventListener('click', function () { onPlanetClick(p.id); });
     group.addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
@@ -2079,10 +2203,12 @@
     group.addEventListener('pointerenter', function (ev) {
       if (ev.pointerType === 'touch') return;   // 触屏没有悬停：气泡只给鼠标
       if (orbit) orbit.classList.add('is-hover');
+      state.hoverPause.add(p.id);               // 批 17 R4-15：悬停暂停该行星系公转
       showTip(p.id, ev.clientX, ev.clientY);
     });
     group.addEventListener('pointerleave', function () {
       if (orbit) orbit.classList.remove('is-hover');
+      state.hoverPause.delete(p.id);
       if (state.tipFor === p.id) hideTip();
     });
     group.addEventListener('pointermove', function (ev) {
@@ -2098,6 +2224,9 @@
       if (orbit) orbit.classList.remove('is-hover');
       if (state.tipFor === p.id) hideTip();
     });
+    // 键盘聚焦（focusin / focusout 覆盖组内卫星节点）也暂停该行星系公转
+    group.addEventListener('focusin', function () { state.hoverPause.add(p.id); });
+    group.addEventListener('focusout', function () { state.hoverPause.delete(p.id); });
 
     var orbitIdx = state.orbitOrder && state.orbitOrder.has(p.id) ? state.orbitOrder.get(p.id) : 0;
     var theta0 = kuiper ? hashAngle(p.id) : (hashAngle(p.id) + orbitIdx * 0.618) % (Math.PI * 2);
@@ -2119,8 +2248,6 @@
 
     return group;
   }
-
-  /* ---------- 动画与绘制 ---------- */
 
   function preferredLabel(p, a, x, y) {
     var dirX = Math.cos(a.theta);
@@ -2185,7 +2312,7 @@
       if (!a) return;
       var x, y, scaleS = '';
       if (drag && drag.id === p.id) {
-        // 批 9：被拖星球 1:1 跟手（由拖拽控制器接管位置），这里不再按轨道算
+        // 被拖星球 1:1 跟手（由拖拽控制器接管位置），这里不再按轨道算
         x = drag.x;
         y = drag.y;
       } else {
@@ -2269,17 +2396,21 @@
     state.planets.forEach(function (p) {
       var a = state.angles.get(p.id);
       if (!a) return;
-      var theta = a.theta + a.w * SPEED * dt;
-      a.theta = theta % (Math.PI * 2);
-      a.sats.forEach(function (s) { s._dt = s.w * dt; });
+      // 批 17 修补：悬停 / 聚焦暂停改为用户可选项（state.hoverPauseOn，默认关）；总开关照旧
+      var hold = state.orbitPaused || (state.hoverPauseOn && state.hoverPause.has(p.id));
+      if (!hold) {
+        var theta = a.theta + a.w * SPEED * dt;
+        a.theta = theta % (Math.PI * 2);
+      }
+      a.sats.forEach(function (s) { s._dt = hold ? 0 : s.w * dt; });
     });
     draw();
     rafId = requestAnimationFrame(tick);
   }
 
   function startLoop() {
-    if (state.planetView) return;   // 2026-12-24 批 7：星球视图期间主图循环停住
-    if (state.reduced) {
+    if (state.planetView) return;   // 星球视图期间主图循环停住
+    if (state.reduced) {            // 降动效 → 主图静止（只画一帧）
       state.planets.forEach(function (p) {
         var ra = state.angles.get(p.id);
         if (ra) ra.sats.forEach(function (s) { s._dt = 0; });
@@ -2294,8 +2425,6 @@
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
   }
 
-  /* ---------- 2026-12-24 批 7：星球视图（WebGL 球体 + 视角交互 + 降级） ---------- */
-
   var PV_DEFAULT_SCALE = 0.80;      // 球体直径 = min(视口宽, 视口高) × scale
   var PV_MIN_SCALE = 0.50;
   var PV_MAX_SCALE = 1.05;
@@ -2305,8 +2434,8 @@
   var PV_TW = 512, PV_TH = 256;     // 球面纹理：512×256 等距柱状，行 0 = 北极
   var PV_MESH_LON = 96, PV_MESH_LAT = 48;
   var pvTexCache = new Map();
-  var pvTexImgCache = new Map();    // 批 12：自定义贴图（look.custom）加载缓存：path → { state, canvas, cbs }
-  var PV_TEX_CACHE_MAX = 4;         // 2026-12-26 性能：两个缓存各留最近 4 条，逛很多星球不累积内存
+  var pvTexImgCache = new Map();    // 自定义贴图（look.custom）加载缓存：path → { state, canvas, cbs }
+  var PV_TEX_CACHE_MAX = 4;         // 两个缓存各留最近 4 条，逛很多星球不累积内存
   function pvTrimCache(map, max, busyState) {
     if (map.size <= max) return;
     var drop = [];
@@ -2318,8 +2447,7 @@
     for (var i = 0; i < drop.length; i++) map.delete(drop[i]);
   }
   var pvRaf = 0, pvLastTs = 0;
-  // 2026-12-25 修补：WebGL 上下文与 GL 对象跨次进入复用（退出时不再主动丢上下文），
-  // 否则同一个 canvas 丢掉上下文后，第二次进入拿到的是已丢失的上下文 → 球体空白。
+  // WebGL 上下文与 GL 对象跨次进入复用（退出时不再主动丢上下文），同一个 canvas 丢掉上下文后第二次进入拿到的是已丢失的上下文 → 球体空白。
   var pvGL = null, pvGLRes = null, pvGLWired = false;
   var pvPushed = false;             // 进入时 pushState 过 #planet/<id>，退出时回退（手机系统返回键）
 
@@ -2332,7 +2460,7 @@
     if (!p || p.hidden || p.exile) return;
     if (state.pvClickTimer) { clearTimeout(state.pvClickTimer); state.pvClickTimer = 0; state.pvClickId = null; }
     selectPlanet(id, { push: false });
-    // 2026-12-25 修补：进入前先收起抽屉（手机端抽屉≈整屏，退出时挡住星图，看起来像「退不出来」）
+    // 进入前先收起抽屉（手机端抽屉≈整屏，退出时挡住星图，看起来像「退不出来」）
     if (drawerEl && !drawerEl.hidden) closeDrawer();
     var a = state.angles.get(id);
     var sr = (a && a.group) ? a.group.getBoundingClientRect() : null;
@@ -2340,8 +2468,8 @@
       id: id,
       yaw: pvIdleYaw(), pitch: pvIdlePitch(), scale: PV_DEFAULT_SCALE,
       vYaw: 0, vPitch: 0,
-      drag: null, closing: false, ctxWired: false, glLost: false, autoSpin: true,
-      satT: 0, satEls: [], cityEl: null, cityChip: null,   // 批 11：子卫星轨道 + 资源点
+      drag: null, closing: false, ctxWired: false, glLost: false, autoSpin: true, pointerOn: false,
+      satT: 0, satEls: [], cityEl: null, cityChip: null,   // 子卫星轨道 + 资源点
       gl: null, uYaw: null, uPitch: null, idxCount: 0, texCanvas: null,
       period: 9 + (Number(p.orbit) || 0) * 2.2,
       fromRect: sr ? { left: sr.left, top: sr.top, width: sr.width, height: sr.height } : null
@@ -2353,16 +2481,18 @@
     if (state.toolbarOn && toolBarEl) pvEl.appendChild(toolBarEl);   // 工具栏按既有设置决定是否在星球视图显示
     pvEl.classList.toggle('tool-hand', state.tool === 'hand');
     pvUpdateInfo(p);
-    pvApplyGlow(p);                     // 批 8：外部光晕随 look.glow
+    pvApplyGlow(p);                     // 外部光晕随 look.glow
     pvSkyDrawn.ox = NaN; pvSkyDrawn.oy = NaN;
     if (pvSpinBtn) pvSpinBtn.setAttribute('aria-pressed', 'true');
     pvLayout(state.planetView, true);
-    pvResBuild(state.planetView, p);          // 批 11：主城点 + 子卫星轨道 + 左下 chips
+    pvResBuild(state.planetView, p);          // 主城点 + 子卫星轨道 + 左下 chips
+    pvSatPanelClose(false);
+    pvSatPanelBuild(p);                       // 批 17 修补：卫星大小面板（默认收起，点「卫星大小」chip 展开）
     if (sr && !state.reduced) pvFlipIn(sr);
     pvStartLoop();
     try {                              // 记一条历史：手机系统返回键 / 手势、桌面浏览器后退都能退出星球视图
       if (fromHash) {
-        pvPushed = false;              // 批 8：刷新恢复进入，URL 已带 #planet/<id>，退出时用 replaceState 清掉
+        pvPushed = false;              // 刷新恢复进入，URL 已带 #planet/<id>，退出时用 replaceState 清掉
       } else {
         history.pushState({ pvPlanet: id }, '', location.pathname + location.search + '#planet/' + encodeURIComponent(id));
         pvPushed = true;
@@ -2573,7 +2703,7 @@
     gl.enable(gl.DEPTH_TEST);
 
     // 纹理：512×256，行 0 = 北极；mipmap + 各向异性，避免斑马纹（spike v2 修正 2）
-    // 批 12：look.custom 存在时优先用它（异步加载完成后重传；失败回退程序纹理）
+    // look.custom 存在时优先用它（异步加载完成后重传；失败回退程序纹理）
     var lk = lookOf(p);
     var texCanvas = pvTexCanvas(p);
     var tex = gl.createTexture();
@@ -2586,11 +2716,11 @@
     gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);
     pv.idxCount = idx.length;
     pv.texCanvas = texCanvas;
-    pvGLRes = { prog: prog, vbo: vbo, ibo: ibo, tex: tex };   // 2026-12-25：留着下次进入前释放
+    pvGLRes = { prog: prog, vbo: vbo, ibo: ibo, tex: tex };   // 留着下次进入前释放
     if (lk.custom) pvApplyCustomTex(pv, tex, lk.custom);
   }
 
-  /* 批 12：纹理上传（mipmap + 各向异性 4x；程序纹理与自定义贴图共用） */
+  /* 纹理上传（mipmap + 各向异性 4x；程序纹理与自定义贴图共用） */
   function pvUploadTex(gl, tex, src) {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -2604,7 +2734,7 @@
     if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
   }
 
-  /* 批 12：球面贴图接入（R2-Q10）—— look.custom 优先于程序纹理。
+  /* 球面贴图接入 —— look.custom 优先于程序纹理。
      方图当等距柱状用（两极拉伸可接受）：先画进 512×256 画布（2 的幂 → mipmap / REPEAT 合法）；
      new Image() 异步加载，加载完若仍停在这颗星球的 GL 资源上就重传；onerror 回退程序纹理 */
   function pvCustomTexCanvas(img) {
@@ -2701,8 +2831,8 @@
   function pvFallback(pv, p, reason) {
     pv.gl = null;
     pvCanvas.hidden = true;
-    if (pvRingSvg) pvRingSvg.style.display = 'none';   // 批 8：降级静态球自带环（画在 pv-svg 里），隐藏 WebGL 环
-    pvSetFallbackScale(true);                          // 批 11：轨道 / 资源点层按静态球 0.48d 缩 0.96
+    if (pvRingSvg) pvRingSvg.style.display = 'none';   // 降级静态球自带环（画在 pv-svg 里），隐藏 WebGL 环
+    pvSetFallbackScale(true);                          // 轨道 / 资源点层按静态球 0.48d 缩 0.96
     pvShowSvg(true);
     pvNoglEl.hidden = false;
     pvNoglEl.textContent = reason === 'lost'
@@ -2720,7 +2850,7 @@
     pvSvgEl.appendChild(svgEl('circle', { cx: 0, cy: 0, r: 96, fill: base }));
     var g = svgEl('g', { 'clip-path': 'url(#pv-clip)' });
     if (lk.custom) {
-      // 批 12：无 WebGL 降级球也铺自定义贴图（静态，不随转动）
+      // 无 WebGL 降级球也铺自定义贴图（静态，不随转动）
       g.appendChild(svgEl('image', { 'class': 'body-tex', href: lk.custom, x: -100, y: -100, width: 200, height: 200, preserveAspectRatio: 'xMidYMid slice' }));
     } else if (lk.pattern === 'bands') {
       [[-56, 24], [-18, 32], [26, 20]].forEach(function (b) {
@@ -2738,8 +2868,6 @@
       pvSvgEl.appendChild(svgEl('ellipse', { cx: 0, cy: 0, rx: 182, ry: 50, fill: 'none', stroke: c2, 'stroke-width': 19, opacity: '.62', transform: 'rotate(-18)' }));
     }
   }
-
-  /* ---------- 2026-12-25 批 8：星穹细化（星点 + 视差、行星环、外部光晕） ---------- */
 
   var PV_SKY_PAR = 0.08 / PV_ROT_K;      // 拖动 0.08× 反向视差：1 rad 偏航 ↔ 10px 星空位移（等于拖动距离的 0.08×）
   var pvSkyDrawn = { ox: NaN, oy: NaN };
@@ -2912,16 +3040,16 @@
     }
   }
 
-/* ---------- 2026-12-25 批 11：星穹资源排布 M1（主城点 + 子卫星轨道 L8） ----------
+/* 星穹资源排布 M1（主城点 + 子卫星轨道 L8）：
      第三轮口径：卫星 = 每颗一条 3D 倾斜轨道 + 一颗公转卫星点（前段盖球 / 后段被球挡）；
      主城点 = 球面正前方（初始正面）；左下 chips 与球面点双向联动。
      只在星球视图里生效：主图 sat-orbit / sat 一行不改（统合规划 §6 红线 11）。 */
   var PVS_G = 105;                     // 球半径（#pv-sats viewBox 单位；1 单位 = 球直径 / 210 px）
   var PVS_VB = 290;                    // #pv-sats viewBox 半径（±290 能画下 2.55R 上限）
   var PVS_N = 96;                      // 每条轨道采样点数
-  var PVS_TILT = [6, -8, 12, -10, 9];  // 倾角（度），各颗小异（R3-Q6）
+  var PVS_TILT = [6, -8, 12, -10, 9];  // 倾角（度），各颗小异
   var PVS_NODE_STEP = 67;              // 升交角步进（度）
-  var PVS_ROLL = -18 * Math.PI / 180;  // 画面 roll（与批 8 行星环同一套）
+  var PVS_ROLL = -18 * Math.PI / 180;  // 画面 roll（与行星环同一套）
 
   function pvsDeg(d) { return d * Math.PI / 180; }
 
@@ -3066,7 +3194,84 @@
     return b;
   }
 
-  /* 刚拖完（5px 阈值后松手）400ms 内不触发资源点 click：不误开（沿用批 9 justDraggedAt 做法） */
+  /* 批 17 修补：星球视图 ·「卫星大小」面板 —— 第一行「全部卫星 · 默认」，下面每颗卫星各一行滑条（12–64px） */
+  function pvSatPanelEls() {
+    return { panel: $('pv-sat-panel'), rows: $('pv-sat-rows'), btn: $('pv-sat-btn') };
+  }
+
+  function pvSatPanelClose(focusBtn) {
+    var e = pvSatPanelEls();
+    if (e.panel) e.panel.hidden = true;
+    if (e.btn) {
+      e.btn.setAttribute('aria-expanded', 'false');
+      if (focusBtn) { try { e.btn.focus({ preventScroll: true }); } catch (err) { /* 忽略 */ } }
+    }
+  }
+
+  function pvSatRowEl(labelText, value, onInput) {
+    var row = el('label', 'pv-sat-row');
+    var nm = el('span', 'pv-sat-row-name', labelText);
+    var rng = el('input', 'range pv-sat-range');
+    rng.type = 'range';
+    rng.min = String(PV_SAT_MIN);
+    rng.max = String(PV_SAT_MAX);
+    rng.step = '1';
+    rng.value = String(value);
+    rng.setAttribute('aria-label', labelText + ' 大小（px）');
+    var out = el('output', 'pv-sat-row-val', value + 'px');
+    rng.addEventListener('input', function () { onInput(Number(rng.value)); });
+    row.appendChild(nm);
+    row.appendChild(rng);
+    row.appendChild(out);
+    return { row: row, range: rng, out: out };
+  }
+
+  function pvSatPanelBuild(p) {
+    var e = pvSatPanelEls();
+    if (!e.rows || !e.panel) return;
+    e.rows.textContent = '';
+    var sats = (p && p.satellites) || [];
+    if (!sats.length) { e.panel.hidden = true; return; }
+    var all = pvSatRowEl('全部卫星 · 默认', state.satSize, function (v) { setPvSatSize(v, true); });
+    all.range.id = 'pv-sat-default';
+    e.rows.appendChild(all.row);
+    sats.forEach(function (sat) {
+      var r = pvSatRowEl(sat.name || sat.id, satSizeOf(p.id, sat.id), function (v) { setSatSizeOverride(p.id, sat.id, v); });
+      r.range.dataset.sat = sat.id;
+      e.rows.appendChild(r.row);
+    });
+  }
+
+  /* 面板打开时同步滑条 / 读数：没有单独覆盖的卫星跟随默认值 */
+  function pvSatPanelSync() {
+    var pv = state.planetView;
+    var e = pvSatPanelEls();
+    if (!pv || !e.rows || !e.panel || e.panel.hidden) return;
+    var ranges = e.rows.querySelectorAll('.pv-sat-range');
+    Array.prototype.forEach.call(ranges, function (rng) {
+      var sid = rng.dataset ? rng.dataset.sat : '';
+      var k = sid ? satSizeKey(pv.id, sid) : '';
+      var over = !!(sid && Object.prototype.hasOwnProperty.call(state.satSizes, k));
+      var v = over ? state.satSizes[k] : state.satSize;
+      if (!over && Number(rng.value) !== v) rng.value = String(v);
+      var out = rng.parentNode ? rng.parentNode.querySelector('.pv-sat-row-val') : null;
+      if (out) out.textContent = v + 'px';
+    });
+  }
+
+  function pvSatPanelToggle() {
+    var e = pvSatPanelEls();
+    if (!e.panel || !e.btn) return;
+    if (!e.panel.hidden) { pvSatPanelClose(false); return; }
+    var pv = state.planetView;
+    var p = pv ? state.byId.get(pv.id) : null;
+    if (!p) return;
+    pvSatPanelBuild(p);
+    e.panel.hidden = false;
+    e.btn.setAttribute('aria-expanded', 'true');
+  }
+
+  /* 刚拖完（5px 阈值后松手）400ms 内不触发资源点 click：不误开（沿用 justDraggedAt 做法） */
   function pvDragGuard(pv) { return !!(pv && pv.justDraggedAt && Date.now() - pv.justDraggedAt < 400); }
 
   /* 资源点 ↔ 资源条 chips 的双向高亮：idx < 0 为主城点 */
@@ -3085,8 +3290,8 @@
     if (s.chip) s.chip.classList.toggle('is-hot', on);
   }
 
-  /* 点卫星点 / 卫星 chip：同主图当前模式语义（R3-Q2 → A）——
-     预览 → 退出星球视图并打开卫星抽屉；手机只读 / 触屏 → 抽屉走 /api/satellite；运行 → openSatellite；编辑 → 抽屉编辑子模块 */
+  /* 点卫星点 / 卫星 chip：同主图当前模式语义 ——
+     预览 → 退出星球视图并打开卫星抽屉；手机端 / 触屏 → 抽屉走 /api/satellite；运行 → openSatellite；编辑 → 抽屉编辑子模块 */
   function pvSatActivate(p, sat) {
     var pv = state.planetView;
     if (!pv || pv.closing || !p || !sat) return;
@@ -3119,7 +3324,7 @@
     var sats = p.satellites || [];
     var dead = p.tier === 'draft' || !p.entry || p.entry.type === 'unknown';
 
-    // ── 主城点 / 主入口 chip（无 entry 的未点亮星不显示）
+    // 主城点 / 主入口 chip（无 entry 的未点亮星不显示）
     if (!dead && pvMarkersEl && pvResEl) {
       var cbtn = document.createElement('button');
       cbtn.type = 'button';
@@ -3156,8 +3361,14 @@
       pv.cityChip = cchip;
     }
 
-    // ── 子卫星轨道（L8）
     if (sats.length && pvSatsSvg && pvMarkersEl && pvResEl) {
+      // 批 17 修补：「卫星大小」开关（展开后可调默认值，也能逐颗单独调）
+      var sizeChip = pvChipEl('◐', '卫星大小', '调节子卫星点大小（可逐颗单独调）');
+      sizeChip.id = 'pv-sat-btn';
+      sizeChip.setAttribute('aria-expanded', 'false');
+      sizeChip.setAttribute('aria-controls', 'pv-sat-panel');
+      sizeChip.addEventListener('click', function () { pvSatPanelToggle(); });
+      pvResEl.appendChild(sizeChip);
       var lk = lookOf(p);
       var radii = pvsRadii(sats.length, !!lk.ring);
       var defs = svgEl('defs', {});
@@ -3214,6 +3425,8 @@
         });
         dot.addEventListener('click', function () { pvSatActivate(p, sat); });
         pvMarkersEl.appendChild(dot);
+        dot.dataset.sat = sat.id;
+        applySatDotStyle(dot, p.id, sat.id);   // 批 17 修补：这颗卫星若有单独大小覆盖，落在点上
 
         var chip = pvChipEl('◆', sat.name || sat.id, '卫星：' + (sat.name || sat.id));
         chip.setAttribute('data-sat', sat.id);
@@ -3260,7 +3473,7 @@
     var cp = Math.cos(pv.pitch), sp = Math.sin(pv.pitch);
     var cr = Math.cos(PVS_ROLL), sr = Math.sin(PVS_ROLL);
 
-    // ── 主城点：球面正前方（3D 点 (0,0,1)），与 GL 着色器同一套旋转（球体本身没有画面 roll）
+    // 主城点：球面正前方（3D 点 (0,0,1)），与 GL 着色器同一套旋转（球体本身没有画面 roll）
     if (pv.cityEl) {
       var gx = sy, gz1 = cy;
       var gy2 = -sp * gz1, gz2 = cp * gz1;
@@ -3348,10 +3561,10 @@
       gl.uniform1f(pv.uYaw, pv.yaw);
       gl.uniform1f(pv.uPitch, pv.pitch);
       gl.drawElements(gl.TRIANGLES, pv.idxCount, gl.UNSIGNED_SHORT, 0);
-      pvUpdateRing(pv);                 // 批 8：行星环（前段盖球 / 后段被球挡）
+      pvUpdateRing(pv);                 // 行星环（前段盖球 / 后段被球挡）
     }
-    pvDrawSky(pv, false);               // 批 8：星穹星点 + 0.08× 反向视差
-    pvResFrame(pv);                     // 批 11：子卫星轨道 + 主城点 / 卫星点（无 GL 降级时同样更新）
+    pvDrawSky(pv, false);               // 星穹星点 + 0.08× 反向视差
+    pvResFrame(pv);                     // 子卫星轨道 + 主城点 / 卫星点（无 GL 降级时同样更新）
   }
 
   function pvTick(now) {
@@ -3359,6 +3572,8 @@
     if (!pv) { pvRaf = 0; return; }
     var dt = pvLastTs ? Math.min(0.08, (now - pvLastTs) / 1000) : 0.016;
     pvLastTs = now;
+    // 批 17 修补：指针停在球面上（仅当用户开了「悬停暂停公转」）/ 拖拽中 / 总开关「暂停公转」→ 不自转、卫星不公转
+    var holdSpin = (state.hoverPauseOn && pv.pointerOn) || !!pv.drag || state.orbitPaused;
     if (!pv.drag) {
       if (Math.abs(pv.vYaw) > PV_STOP_V || Math.abs(pv.vPitch) > PV_STOP_V) {
         // 松手惯性：每帧 ×0.94，低于阈值停
@@ -3368,11 +3583,11 @@
         pv.vPitch *= 0.94;
         if (Math.abs(pv.vYaw) < PV_STOP_V) pv.vYaw = 0;
         if (Math.abs(pv.vPitch) < PV_STOP_V) pv.vPitch = 0;
-      } else if (!state.reduced && pv.autoSpin !== false) {
+      } else if (!state.reduced && pv.autoSpin !== false && !holdSpin) {
         pv.yaw += dt / pv.period;   // 停稳后回到缓慢自转（Q4）；「自转」按钮可暂停
       }
     }
-    if (!state.reduced && pv.autoSpin !== false) pv.satT = (pv.satT || 0) + dt;   // 批 11：卫星公转（Q3：与自转同停）
+    if (!state.reduced && pv.autoSpin !== false && !holdSpin) pv.satT = (pv.satT || 0) + dt;   // 卫星公转（Q3：与自转同停）
     pvDraw(pv);
     pvRaf = requestAnimationFrame(pvTick);
   }
@@ -3398,11 +3613,12 @@
     }
     if (pvOpenBtn) {
       var dead = p.tier === 'draft' || !p.entry || p.entry.type === 'unknown';
-      pvOpenBtn.disabled = dead;
-      pvOpenBtn.textContent = state.remote ? '在电脑上打开' : '打开中枢';
-      pvOpenBtn.title = dead ? '未点亮或入口未核对，不能打开' : '';
+      var blocked = isRemoteBlocked(p);
+      pvOpenBtn.disabled = dead || blocked;
+      pvOpenBtn.textContent = blocked ? '该入口需在电脑上打开' : (state.remote ? '在电脑上打开' : '打开中枢');
+      pvOpenBtn.title = blocked ? '该入口需在电脑上打开' : (dead ? '未点亮或入口未核对，不能打开' : '');
     }
-    if (pvMobileEl) {                 // 批 8：手机端入口（手机只读模式且该中枢有 http 入口地址时才出现）
+    if (pvMobileEl) {                 // 手机端入口（手机遥控模式且该中枢有 http 入口地址时才出现）
       var mu = state.remote ? mobileUrlOf(p) : '';
       if (mu) {
         pvMobileEl.hidden = false;
@@ -3437,7 +3653,7 @@
 
   function pvIsUiTarget(ev) {
     var t = ev.target;
-    return !!(t && t.closest && t.closest('.pv-head, .pv-actions, .tool-bar, .pv-res'));
+    return !!(t && t.closest && t.closest('.pv-head, .pv-actions, .tool-bar, .pv-res, .pv-sat-panel'));
   }
 
   function pvPointerDown(ev) {
@@ -3447,7 +3663,7 @@
     if (ev.pointerType === 'touch') rotate = true;              // 触屏单指＝旋转
     else if (ev.button === 1) rotate = true;                    // 鼠标中键按住拖动＝旋转
     else if (ev.button === 0 && state.tool === 'hand') rotate = true;   // 手型工具下左键拖动＝旋转
-    if (rotate && ev.button !== 1 && ev.target && ev.target.closest && ev.target.closest('.pv-marker, .pv-res')) rotate = false;   // 批 11：点资源点 / 资源条不旋转（走 click）
+    if (rotate && ev.button !== 1 && ev.target && ev.target.closest && ev.target.closest('.pv-marker, .pv-res')) rotate = false;   // 点资源点 / 资源条不旋转（走 click）
     if (!rotate) return;                                        // 默认（选取工具）左键不旋转
     ev.preventDefault();
     pv.drag = { id: ev.pointerId, startX: ev.clientX, startY: ev.clientY, lastX: ev.clientX, lastY: ev.clientY, moved: false };
@@ -3502,10 +3718,12 @@
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (ev.key === 'Escape') {
       if (pv.drag) { pvPointerEnd(null, true); return; }   // 拖动中 → 取消拖动
+      var satE = pvSatPanelEls();
+      if (satE.panel && !satE.panel.hidden) { pvSatPanelClose(true); return; }   // 批 17 修补：Esc 先关「卫星大小」面板并回焦 chip
       pvClose();                                            // 否则退出星球视图
       return;
     }
-    if (isTypingTarget(ev)) return;
+    if (isTextInputTarget(ev)) return;
     var lk = String(ev.key || '').toLowerCase();
     if (lk === 'h') { ev.preventDefault(); if (!ev.repeat) setTool('hand'); return; }
     if (lk === 'v') { ev.preventDefault(); if (!ev.repeat) setTool('select'); return; }
@@ -3530,13 +3748,14 @@
     pvEl.classList.remove('is-dragging');
     var finish = function () {
       if (state.planetView !== pv) return;
+      pvSatPanelClose(false);
       state.planetView = null;
       pvEl.hidden = true;
       document.body.classList.remove('pv-open');
       pvGlobeEl.style.transition = '';
       pvGlobeEl.style.transform = 'translate(-50%, -50%)';
       if (toolBarEl && toolBarEl.parentNode === pvEl) stage.appendChild(toolBarEl);
-      pv.gl = null;                    // 2026-12-25 修补：不主动丢 WebGL 上下文，下次进入复用同一个上下文
+      pv.gl = null;                    // 不主动丢 WebGL 上下文，下次进入复用同一个上下文
       if (pvPushed) {                  // 回退进入时 push 的 #planet/<id>（手机系统返回键 / 手势也能退出）
         pvPushed = false;
         try { history.back(); } catch (e3) { /* 忽略 */ }
@@ -3544,12 +3763,12 @@
         try { history.replaceState(null, '', location.pathname + location.search); } catch (e4) { /* 忽略 */ }
       }
       startLoop();                     // 退出：恢复主图 rAF（视野 / 缩放 / 选中不变）
-      pvTipHide();                     // 批 11：星球视图气泡
+      pvTipHide();                     // 星球视图气泡
       var a = state.angles.get(pv.id);
       if (a && a.group && a.group.focus) {
         try { a.group.focus({ preventScroll: true }); } catch (e2) { /* 旧浏览器忽略 */ }
       }
-      if (typeof after === 'function') after();   // 批 11：退出后再执行（点卫星点 / chip → 回主图开卫星抽屉）
+      if (typeof after === 'function') after();   // 退出后再执行（点卫星点 / chip → 回主图开卫星抽屉）
     };
     if (state.reduced || !pv.fromRect) { finish(); return; }
     var rect = pvEl.getBoundingClientRect();
@@ -3570,8 +3789,6 @@
     pvGlobeEl.addEventListener('transitionend', onEnd);
     setTimeout(onEnd, 420);
   }
-
-  /* ---------- 提示框 ---------- */
 
   function clearTip() {
     tip.textContent = '';
@@ -3682,8 +3899,6 @@
     tip.hidden = true;
   }
 
-  /* ---------- 列表 ---------- */
-
   function buildRows() {
     rowsEl.textContent = '';
     state.rows.clear();
@@ -3707,7 +3922,7 @@
       nameEl.textContent = p.name;
       nameLine.appendChild(dot);
       nameLine.appendChild(nameEl);
-      nameLine.addEventListener('click', function () { onPlanetClick(p.id); });
+      nameLine.addEventListener('click', function () { onPlanetClick(p.id, 'list'); });
       tdName.appendChild(nameLine);
 
       var subLine = document.createElement('div');
@@ -3747,7 +3962,7 @@
       btn.textContent = '打开';
       btn.setAttribute('aria-label', '打开 ' + p.name);
       if (p.tier === 'draft' || !p.entry) btn.disabled = true;
-      btn.addEventListener('click', function () { openPlanet(p.id); });
+      btn.addEventListener('click', function () { openPlanet(p.id, 'list'); });
       tdOpen.appendChild(btn);
 
       tr.appendChild(tdName);
@@ -3760,6 +3975,15 @@
     });
   }
 
+  /* 批 17 R4-17：列表最终可见行数（按行真实 hidden 状态累计），计数 / 空状态 / aria-live 共用 */
+  function countVisibleRows() {
+    var n = 0;
+    state.rows.forEach(function (ref) {
+      if (ref && ref.tr && !ref.tr.hidden) n += 1;
+    });
+    return n;
+  }
+
   function updateRows() {
     state.planets.forEach(function (p) {
       var ref = state.rows.get(p.id);
@@ -3770,13 +3994,16 @@
       ref.status.textContent = st.text;
       ref.status.title = st.hint || '';
       var busy = st.kind === 'busy';
-      ref.btn.disabled = dead || busy;
-      ref.btn.textContent = busy ? '启动中…' : '打开';
+      var blocked = isRemoteBlocked(p);
+      ref.btn.disabled = dead || busy || blocked;
+      ref.btn.textContent = busy ? '启动中…' : blocked ? '需在电脑上打开' : '打开';
+      ref.btn.title = blocked ? '该入口需在电脑上打开' : '';
       if (busy) ref.btn.setAttribute('aria-busy', 'true');
       else ref.btn.removeAttribute('aria-busy');
       ref.tr.classList.toggle('is-disabled', dead);
       ref.tr.classList.toggle('is-selected', state.selected === p.id);
     });
+    state.visibleCount = countVisibleRows();
   }
 
   function updateMeta() {
@@ -3798,9 +4025,13 @@
     if (counts.draft) txt += ' · 未点亮 ' + counts.draft;
     if (hiddenCount) txt += ' · 已隐藏 ' + hiddenCount;
     if (exiledCount) txt += ' · 已流放 ' + exiledCount;
-    if (state.matchIds) txt += ' · 匹配 ' + state.matchIds.size;
+    if (state.visibleCount >= 0 && state.visibleCount !== vis.length) txt += ' · 当前显示 ' + state.visibleCount;
     if (state.lastCheck) txt += ' · 检查 ' + fmtClock.format(new Date(state.lastCheck));
+    if (state.statusStale) {
+      txt += ' · 数据过期（' + fmtClock.format(new Date(state.statusStale.at)) + ' 失败：' + state.statusStale.reason + '）';
+    }
     metaEl.textContent = txt;
+    metaEl.classList.toggle('is-stale', !!state.statusStale);
   }
 
   function updateBadges() {
@@ -3847,7 +4078,7 @@
       t.textContent = d && !isNaN(d.getTime()) ? fmtClock.format(d) : '';
       btn.appendChild(t);
       btn.setAttribute('aria-label', '打开最近使用的中枢：' + item.p.name);
-      btn.addEventListener('click', function () { openPlanet(item.p.id); });
+      btn.addEventListener('click', function () { openPlanet(item.p.id, 'list'); });
       recentEl.appendChild(btn);
     });
   }
@@ -3883,11 +4114,9 @@
     if (extra && extra.p) params.set('p', extra.p);
     if (state.mode && state.mode !== 'run') params.set('mode', state.mode);
     var qs = params.toString();
-    // 批 10：保留 hash（#planet/<id> / #blackhole）—— 否则切模式 / 选中星球会把刷新恢复用的 hash 抹掉
+    // 保留 hash（#planet/<id> / #blackhole）—— 否则切模式 / 选中星球会把刷新恢复用的 hash 抹掉
     return location.pathname + (qs ? '?' + qs : '') + (location.hash || '');
   }
-
-  /* ---------- 选中 / 搜索 / 过滤 ---------- */
 
   function selectPlanet(id, opts) {
     opts = opts || {};
@@ -3923,6 +4152,23 @@
     }
   }
 
+  /* 批 17 R4-14（Q5）：Esc 清选中 —— state.selected 与 URL 的 p 一起清掉 */
+  function clearSelection() {
+    var id = state.selected;
+    if (!id) return;
+    var pa = state.angles.get(id);
+    if (pa) {
+      pa.group.classList.remove('is-selected');
+      if (pa.orbit) pa.orbit.classList.remove('is-selected');
+    }
+    var prevRow = state.rows.get(id);
+    if (prevRow) prevRow.tr.classList.remove('is-selected');
+    state.selected = null;
+    if (currentEl) { currentEl.textContent = ''; currentEl.hidden = true; }
+    try { history.replaceState(null, '', buildUrl({})); } catch (e) { /* 忽略 */ }
+    draw();
+  }
+
   function setMarked(el, text, q) {
     el.textContent = '';
     if (!q) {
@@ -3956,6 +4202,14 @@
       });
     }
     state.matchIds = matched;
+    if (q) {
+      if (q !== state.lastUsageQ) {
+        state.lastUsageQ = q;
+        usageSend({ kind: 'search', search: { field: 'all', hit: !!(matched && matched.size), count: matched ? matched.size : 0 } });
+      }
+    } else {
+      state.lastUsageQ = '';
+    }
 
     state.planets.forEach(function (p) {
       var hit = !matched || matched.has(p.id);
@@ -3974,12 +4228,21 @@
       }
     });
     sky.classList.toggle('dimming', !!q);
-    emptyEl.hidden = !q || matched.size > 0;
+    state.visibleCount = countVisibleRows();
+    if (emptyEl) {
+      var noneVisible = state.visibleCount === 0;
+      emptyEl.hidden = !noneVisible;
+      if (noneVisible) {
+        emptyEl.textContent = q ? '没有匹配的中枢，换个关键词试试。'
+          : state.onlyLit ? '没有已点亮的中枢：取消「只看已点亮」可看全部。'
+            : '还没有可见的中枢：去「中枢设置」新建或恢复一颗星球。';
+      }
+    }
     updateMeta();
   }
 
-  /* ---------- 网络 ---------- */
-
+  /* 批 17 R4-12：请求结果统一成「信封」{ok, status, offline, parseError, data, code, message}。
+     离线 / 超时也 resolve（不再 reject）：调用方按 offline / parseError / HTTP 状态 / ok:false 区分原因 */
   function requestJson(url, options, timeoutMs) {
     var opts = Object.assign({}, options || {});
     var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -3988,20 +4251,51 @@
       opts.signal = ctrl.signal;
       timer = setTimeout(function () { ctrl.abort(); }, timeoutMs || 8000);
     }
+    function clearTimer() { if (timer) { clearTimeout(timer); timer = 0; } }
     return fetch(url, opts).then(function (res) {
-      if (timer) clearTimeout(timer);
+      clearTimer();
       return res.text().then(function (text) {
         var data = null;
-        try { data = JSON.parse(text); } catch (err) { data = null; }
-        if (data && typeof data === 'object') return data;
+        var parsed = false;
+        try { data = JSON.parse(text); parsed = true; } catch (err) { data = null; }
+        if (parsed && data && typeof data === 'object' && !Array.isArray(data)) {
+          var httpOk = res.status >= 200 && res.status < 300;
+          var bodyOk = data.ok !== false;
+          return {
+            ok: httpOk && bodyOk,
+            status: res.status,
+            offline: false,
+            parseError: false,
+            data: data,
+            code: data.code || (httpOk ? (bodyOk ? '' : 'failed') : 'http-' + res.status),
+            message: data.message || (httpOk ? '' : 'HTTP ' + res.status)
+          };
+        }
         var msg = '启动器返回了无法解析的内容（HTTP ' + res.status + '）';
         if (res.status === 404) msg += '：启动器可能还是旧版本，请关闭「启动-太阳系.cmd」窗口后重新运行';
-        return { ok: false, httpStatus: res.status, message: msg };
+        return { ok: false, status: res.status, offline: false, parseError: true, data: null, code: 'parse-error', message: msg };
       });
     }, function (err) {
-      if (timer) clearTimeout(timer);
-      throw err;
+      clearTimer();
+      var timedOut = !!(err && err.name === 'AbortError');
+      return {
+        ok: false, status: 0, offline: true, parseError: false, data: null,
+        code: timedOut ? 'timeout' : 'offline',
+        message: timedOut ? '启动器响应超时' : '连不上启动器'
+      };
     });
+  }
+
+  /* 旧调用点沿用「拿 data 对象」的写法：离线仍抛错（进 .catch → 离线提示）；
+     解析失败 / 非 JSON 错误响应没有 data 时合成 {ok:false, code, message}（不删既有 message 口径） */
+  function unwrapJson(env) {
+    if (env && env.data && typeof env.data === 'object') return env.data;
+    return {
+      ok: false,
+      code: (env && env.code) || 'error',
+      httpStatus: env ? env.status : 0,
+      message: (env && env.message) || '请求失败'
+    };
   }
 
   function postJson(url, body, timeoutMs) {
@@ -4009,12 +4303,35 @@
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body || {})
-    }, timeoutMs || 8000);
+    }, timeoutMs || 8000).then(function (env) {
+      if (env.offline) throw new Error(env.message || 'offline');
+      return unwrapJson(env);
+    });
   }
 
-  /* ---------- Toast / 启动器在线状态 ---------- */
+  function getJson(url, timeoutMs) {
+    return requestJson(url, { cache: 'no-store' }, timeoutMs || 8000).then(function (env) {
+      if (env.offline) throw new Error(env.message || 'offline');
+      return unwrapJson(env);
+    });
+  }
 
-  /* 批 9：toast 可带一个动作按钮（如「撤销」，8 秒） */
+  /* 批 19 R4-21：本机使用度量埋点 —— 只上报聚合字段（来源 / 有无结果 / 计数 / 模式 / 抽屉类型），
+     不上报搜索词、路径与任何业务文本；手机端页面不上报（手机端动作由启动器记 remote），失败静默 */
+  function usageSend(ev) {
+    if (!ev || !ev.kind || state.remote) return;
+    if (state.usageEnabled === false) return;
+    try {
+      fetch('/api/usage/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: [ev] }),
+        keepalive: true
+      }).catch(function () { /* 统计失败不影响主流程 */ });
+    } catch (e) { /* 忽略 */ }
+  }
+
+  /* toast 可带一个动作按钮（如「撤销」，8 秒） */
   function toast(text, ms, action) {
     toastEl.textContent = '';
     toastEl.appendChild(el('span', '', text || ''));
@@ -4043,15 +4360,17 @@
     launcherTextEl.textContent = online ? '启动器在线' : '启动器离线';
   }
 
-  /* ---------- 2026-12-24：手机端只读遥控与口令闸门 ---------- */
-
   function applyRemoteMode() {
     state.remote = true;
     state.mode = 'run';
     document.body.classList.add('is-remote');
     syncCompactTop();
-    if (remoteBadgeEl) remoteBadgeEl.hidden = false;
-    if (dockHint) dockHint.textContent = '手机只读遥控：点星球看详情，再点「打开手机端」或「在电脑上打开」';
+    if (remoteBadgeEl) {
+      remoteBadgeEl.hidden = false;
+      remoteBadgeEl.textContent = '手机遥控';
+      remoteBadgeEl.title = '手机端：只看状态 + 叫电脑打开；不能改配置';
+    }
+    if (dockHint) dockHint.textContent = '手机端：只看状态 + 叫电脑打开；不能改配置';
     bhApplyAvailability();
   }
 
@@ -4119,8 +4438,13 @@
 
   /* 版本握手：页面与启动器版本不一致（典型场景：页面已刷新、启动器还是旧进程）时置顶红条 */
   function checkVersion() {
-    return requestJson('/api/version', { cache: 'no-store' }, 5000).then(function (data) {
-      if (!data || !data.ok || !data.version) {
+    return requestJson('/api/version', { cache: 'no-store' }, 5000).then(function (env) {
+      if (env.offline) {
+        showVersionBanner('连不上启动器版本接口：请确认「启动-太阳系.cmd」的窗口还开着；若刚更新过代码，请重启启动器。');
+        return;
+      }
+      var data = env.data;
+      if (!env.ok || env.parseError || !data || !data.version) {
         showVersionBanner('页面 ' + VERSION_LABEL + ' 读不到启动器版本：启动器可能还是旧版本。请关闭「启动-太阳系.cmd」窗口后重新双击运行。');
         return;
       }
@@ -4130,8 +4454,6 @@
         return;
       }
       hideVersionBanner();
-    }).catch(function () {
-      showVersionBanner('连不上启动器版本接口：请确认「启动-太阳系.cmd」的窗口还开着；若刚更新过代码，请重启启动器。');
     });
   }
 
@@ -4147,22 +4469,49 @@
     }
   }
 
-  /* ---------- 刷新状态 ---------- */
+  /* 批 17 R4-12：状态刷新失败时保留上一份 runtime / jobs / recent（lastCheck 不动），
+     只记下 state.statusStale = { at, reason }，由 updateMeta 打「数据过期（HH:MM 失败：原因）」
+     手动刷新走 state.refreshingForce，与轮询的 state.refreshing 各自独立 */
+  function statusFailReason(env) {
+    if (!env) return '未知错误';
+    if (env.offline) return env.code === 'timeout' ? '启动器响应超时' : '连不上启动器';
+    if (env.parseError) return '返回内容无法解析';
+    if (env.status && (env.status < 200 || env.status >= 300)) {
+      if (env.code === 'config-broken') return '读不到配置文件';
+      return 'HTTP ' + env.status + (env.message && env.message !== 'HTTP ' + env.status ? '：' + env.message : '');
+    }
+    return env.message || '启动器返回失败';
+  }
 
   function refreshStatus(fresh) {
     if (state.gateShown) return Promise.resolve(null);
-    if (state.refreshing) return state.refreshing;
-    state.refreshing = requestJson('/api/status' + (fresh ? '?fresh=1' : ''), { cache: 'no-store' }, 6000)
-      .then(function (data) {
-        if (data && data.authRequired) { showGate(); return null; }
+    if (fresh) {
+      if (state.refreshingForce) return state.refreshingForce;
+    } else if (state.refreshing) {
+      return state.refreshing;
+    }
+    var req = requestJson('/api/status' + (fresh ? '?fresh=1' : ''), { cache: 'no-store' }, 6000)
+      .then(function (env) {
+        if (env.data && env.data.authRequired) { showGate(); return null; }
+        if (!env.ok) {
+          if (env.offline) setLauncherOnline(false);
+          var hadStale = !!state.statusStale;
+          state.statusStale = { at: Date.now(), reason: statusFailReason(env) };
+          updateMeta();     // 立刻打上过期标记；上一份 runtime / jobs / recent 原样保留
+          if (!hadStale && !env.offline) toast('状态刷新失败：' + state.statusStale.reason + '（继续显示上一份数据）', 4200);
+          return null;
+        }
         setLauncherOnline(true);
+        state.statusStale = null;
+        var data = env.data;
         state.runtime = data.runtime || {};
         state.jobs = data.jobs || {};
         state.recent = data.recent || [];
         if (data.metrics) state.metrics = data.metrics;
+        if (data.remoteAllow) state.remoteAllow = data.remoteAllow;
         var sig = JSON.stringify([state.runtime, state.jobs, state.recent]);
-        // 2026-12-26 性能：状态没变就跳过整批 DOM 写（配置 / 选中 / 搜索变了时那些函数自己会重画）
-        if (sig === state.lastStatusSig) return data;
+        // 状态没变就跳过整批 DOM 写（配置 / 选中 / 搜索变了时那些函数自己会重画），只需清掉过期标记
+        if (sig === state.lastStatusSig) { updateMeta(); return data; }
         state.lastStatusSig = sig;
         state.lastCheck = Date.now();
         updateRows();
@@ -4188,18 +4537,15 @@
         }
         return data;
       })
-      .catch(function () {
-        setLauncherOnline(false);
-        return null;
-      })
       .then(function (data) {
-        state.refreshing = null;
+        if (fresh) state.refreshingForce = null;
+        else state.refreshing = null;
         return data;
       });
-    return state.refreshing;
+    if (fresh) state.refreshingForce = req;
+    else state.refreshing = req;
+    return req;
   }
-
-  /* ---------- 后台任务轮询 ---------- */
 
   function schedulePoll() {
     if (state.pollTimer || !state.watching.size) return;
@@ -4230,9 +4576,7 @@
     schedulePoll();
   }
 
-  /* ---------- 打开中枢 / 卫星 ---------- */
-
-  /* 2026-12-25 批 8：手机端跳转入口 —— 把中枢 entry.url 里的 127.0.0.1 / localhost 换成手机当前访问太阳系用的主机，
+  /* 手机端跳转入口 —— 把中枢 entry.url 里的 127.0.0.1 / localhost 换成手机当前访问太阳系用的主机，
      例如手机从 192.168.1.20:8799 打开太阳系 → 某个中枢 http://192.168.1.20:8792/ */
   function mobileUrlOf(p) {
     var e = p && p.entry;
@@ -4262,7 +4606,7 @@
     return a;
   }
 
-  function openPlanet(id) {
+  function openPlanet(id, source) {
     var p = state.byId.get(id);
     if (!p || p.hidden || p.exile) return;
     if (p.tier === 'draft' || !p.entry) {
@@ -4273,6 +4617,10 @@
       toast('「' + p.name + '」入口还没核对，先在 planets.json 里补齐');
       return;
     }
+    if (isRemoteBlocked(p)) {
+      toast('该入口需在电脑上打开', 3200);
+      return;
+    }
     var job = state.jobs[id];
     if (job && job.state === 'starting') {
       toast('「' + p.name + '」正在启动中，请稍候…');
@@ -4280,7 +4628,8 @@
     }
     selectPlanet(id, { push: true });
     toast((state.remote ? '正在让电脑打开「' : '正在打开「') + p.name + '」…', 8000);
-    postJson('/api/open', { id: id }, 20000).then(function (data) {
+    var src = state.remote ? 'mobile' : (source || 'map');
+    postJson('/api/open', { id: id, source: src }, 20000).then(function (data) {
       setLauncherOnline(true);
       if (handleAuthRequired(data)) return;
       if (data && data.accepted) {
@@ -4298,9 +4647,15 @@
     });
   }
 
-  function openSatellite(planetId, sat) {
+  function openSatellite(planetId, sat, source) {
+    var planet = state.byId.get(planetId);
+    if (isRemoteBlocked(planet)) {
+      toast('该入口需在电脑上打开', 3200);
+      return;
+    }
     toast('正在打开卫星「' + (sat.name || sat.id) + '」…', 4000);
-    postJson('/api/satellite', { id: planetId, satellite: sat.id }, 8000).then(function (data) {
+    var src = state.remote ? 'mobile' : (source || 'map');
+    postJson('/api/satellite', { id: planetId, satellite: sat.id, source: src }, 8000).then(function (data) {
       setLauncherOnline(true);
       if (handleAuthRequired(data)) return;
       var smsg = data.message || (data.ok ? '已打开' : '打开失败');
@@ -4312,19 +4667,17 @@
     });
   }
 
-  /* ---------- 模式与点击路由 ---------- */
-
-  function onPlanetClick(id) {
-    // 2026-12-24 拍板：触屏与手机遥控端先开详情抽屉，再点抽屉里的「打开」，防误触
+  function onPlanetClick(id, source) {
+    // 触屏与手机遥控端先开详情抽屉，再点抽屉里的「打开」，防误触
     if (state.remote || state.touchUi) {
       selectPlanet(id, { push: true });
       openDrawer({ type: 'preview', planetId: id });
       return;
     }
-    if (state.mode === 'run') { openPlanet(id); return; }
+    if (state.mode === 'run') { openPlanet(id, source); return; }
     selectPlanet(id, { push: true });
     if (state.mode === 'preview') {
-      // 2026-12-24 批 7：预览模式双击星球＝进入星球视图（250ms 判定；单击＝开预览抽屉，延迟约 250ms）
+      // 预览模式双击星球＝进入星球视图（250ms 判定；单击＝开预览抽屉，延迟约 250ms）
       if (state.pvClickTimer && state.pvClickId === id) {
         clearTimeout(state.pvClickTimer);
         state.pvClickTimer = 0;
@@ -4363,6 +4716,10 @@
   }
 
   function openSunDblclick() {
+    if (state.remote && !remoteSunAllowed()) {
+      toast('该入口需在电脑上打开', 3200);
+      return;
+    }
     postJson('/api/open', { id: 'sun', action: 'dblclick' }, 8000).then(function (data) {
       if (handleAuthRequired(data)) return;
       if (data && data.ok) { toast((state.remote ? '电脑：' : '') + (data.message || '已打开文档库'), 2800); return; }
@@ -4375,7 +4732,7 @@
 
   function openSettings() {
     if (state.remote) {
-      toast('手机端只读：中枢设置请在电脑上做', 2800);
+      toast('手机端：只看状态 + 叫电脑打开；不能改配置（中枢设置请在电脑上做）', 3000);
       return;
     }
     openDrawer({ type: 'settings' });
@@ -4384,9 +4741,11 @@
   function setMode(mode) {
     if (!MODE_HINT[mode] || state.mode === mode) return;
     if (state.remote && mode !== 'run') {
-      toast('手机端只读：编辑与预览请在电脑上做', 2800);
+      toast('手机端：只看状态 + 叫电脑打开；不能改配置（编辑与预览请在电脑上做）', 3000);
       return;
     }
+    if (state.editDirty && !confirmLeaveEdit(function () { setMode(mode); })) return;   // 切模式前确认未保存修改
+    var prevMode = state.mode;
     state.mode = mode;
     var btns = dockEl.querySelectorAll('.dock-btn');
     Array.prototype.forEach.call(btns, function (b) {
@@ -4411,9 +4770,8 @@
         openDrawer({ type: 'edit', planetId: d.planetId });
       }
     }
+    usageSend({ kind: 'mode', mode: { from: prevMode, to: mode } });
   }
-
-  /* ---------- 抽屉：预览 / 编辑 / 中枢设置 ---------- */
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -4422,19 +4780,102 @@
     return n;
   }
 
+  function rememberDrawerTrigger() {
+    var ae = document.activeElement;
+    if (!ae || ae === document.body || ae === document.documentElement) return;
+    if (drawerEl && drawerEl.contains(ae)) return;
+    state.drawerTrigger = ae;
+  }
+
+  function restoreDrawerFocus() {
+    var t = state.drawerTrigger;
+    state.drawerTrigger = null;
+    if (!t || t.isConnected === false) return;
+    try { t.focus({ preventScroll: true }); } catch (e) { /* 旧浏览器忽略 */ }
+  }
+
+  /* 批 17 R4-13：编辑表单未保存修改保护 —— 就地确认条（沿用 .confirm-box，不做全屏遮罩） */
+  function editFormEl() {
+    return drawerBody ? drawerBody.querySelector('.edit-form') : null;
+  }
+
+  function markEditDirty() {
+    if (!state.drawer || (state.drawer.type !== 'edit' && state.drawer.type !== 'new')) return;
+    state.editDirty = true;
+  }
+
+  function closeLeaveConfirm(focusBack) {
+    if (state.leaveBox && state.leaveBox.parentNode) state.leaveBox.parentNode.removeChild(state.leaveBox);
+    state.leaveBox = null;
+    if (focusBack) {
+      var target = document.getElementById('ed-name') || (editFormEl() ? editFormEl().querySelector('input, select, textarea, button') : null);
+      if (target && target.focus) { try { target.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } }
+    }
+  }
+
+  function showLeaveConfirm(onLeave) {
+    closeLeaveConfirm(false);
+    var form = editFormEl();
+    if (!form) { onLeave(); return; }
+    var box = el('div', 'confirm-box edit-leave-confirm');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', '有未保存的修改');
+    box.appendChild(el('p', 'confirm-text', '有还没保存的修改：离开会丢掉这些改动。'));
+    var stayBtn = el('button', 'mini-btn', '继续编辑');
+    stayBtn.type = 'button';
+    var leaveBtn = el('button', 'mini-btn mini-danger', '放弃修改并离开');
+    leaveBtn.type = 'button';
+    stayBtn.addEventListener('click', function () { closeLeaveConfirm(true); });
+    leaveBtn.addEventListener('click', function () {
+      closeLeaveConfirm(false);
+      state.editDirty = false;
+      onLeave();
+    });
+    box.appendChild(stayBtn);
+    box.appendChild(leaveBtn);
+    state.leaveBox = box;
+    form.insertBefore(box, form.firstChild);
+    try { box.scrollIntoView({ block: 'nearest' }); } catch (e) { /* 忽略 */ }
+    stayBtn.focus();
+  }
+
+  /* 返回 true = 可以直接离开；false = 已弹出就地确认条，确认后执行 onLeave */
+  function confirmLeaveEdit(onLeave) {
+    if (!state.editDirty) return true;
+    showLeaveConfirm(onLeave);
+    return false;
+  }
+
   function openDrawer(info) {
+    if (state.editDirty && !confirmLeaveEdit(function () { openDrawer(info); })) return;
+    rememberDrawerTrigger();
+    state.editDirty = false;
     state.drawer = info;
+    usageSend({
+      kind: 'drawer',
+      drawer: {
+        id: (info && info.planetId) ? info.planetId : (info && info.type === 'settings' ? 'settings' : ''),
+        type: info && info.type
+      }
+    });
     drawerEl.hidden = false;
     document.body.classList.add('has-drawer');
     renderDrawer();
   }
 
-  function closeDrawer() {
+  function closeDrawer(force) {
+    if (!force && state.editDirty) {
+      confirmLeaveEdit(function () { closeDrawer(true); });
+      return;
+    }
+    closeLeaveConfirm(false);
+    state.editDirty = false;
     state.drawer = null;
     state.drawerStatusEl = null;
     drawerEl.hidden = true;
     document.body.classList.remove('has-drawer');
     drawerBody.textContent = '';
+    restoreDrawerFocus();
   }
 
   function setDrawerHead(title, sub) {
@@ -4456,11 +4897,12 @@
     var d = state.drawer;
     if (!d) return;
     state.drawerStatusEl = null;
+    state.leaveBox = null;
     drawerBody.scrollTop = 0;
     if (d.type === 'settings') { renderSettings(); return; }
     if (d.type === 'new') { renderEdit(null); return; }
     var p = state.byId.get(d.planetId);
-    if (!p) { closeDrawer(); return; }
+    if (!p) { closeDrawer(true); return; }
     if (d.type === 'edit') { renderEdit(p, d.focusSat); return; }
     if (d.type === 'satellite') {
       var sat = (p.satellites || []).filter(function (s) { return s.id === d.satId; })[0];
@@ -4498,7 +4940,7 @@
 
     var bodyG = svgEl('g', { 'clip-path': 'url(#' + clipId + ')' });
     bodyG.appendChild(svgEl('circle', { cx: 0, cy: 0, r: pr.toFixed(1), fill: planetColor(p) }));
-    appendLookTexture(bodyG, p, pr, lk);   // 批 12：自定义贴图（材质球）
+    appendLookTexture(bodyG, p, pr, lk);   // 自定义贴图（材质球）
     appendLookPattern(bodyG, p, pr, lk);
     svg.appendChild(bodyG);
 
@@ -4564,11 +5006,15 @@
     body.appendChild(card);
 
     var actions = el('div', 'drawer-actions');
-    var openBtn = el('button', 'btn btn-primary', state.remote ? '在电脑上打开' : '打开');
+    var blocked = isRemoteBlocked(p);
+    var openBtn = el('button', 'btn btn-primary', blocked ? '该入口需在电脑上打开' : (state.remote ? '在电脑上打开' : '打开'));
     openBtn.type = 'button';
     var dead = p.tier === 'draft' || !p.entry || p.entry.type === 'unknown';
-    if (dead) { openBtn.disabled = true; openBtn.title = '未点亮或入口未核对，不能打开'; }
-    openBtn.addEventListener('click', function () { openPlanet(p.id); });
+    if (blocked) {
+      openBtn.disabled = true;
+      openBtn.title = '该入口需在电脑上打开（手机端默认只允许目录 / 文件 / 网页入口）';
+    } else if (dead) { openBtn.disabled = true; openBtn.title = '未点亮或入口未核对，不能打开'; }
+    openBtn.addEventListener('click', function () { openPlanet(p.id, 'list'); });
     actions.appendChild(openBtn);
     if (!state.remote) {
       var editBtn = el('button', 'btn', '编辑这颗星球');
@@ -4576,11 +5022,11 @@
       editBtn.addEventListener('click', function () { setMode('edit'); openDrawer({ type: 'edit', planetId: p.id }); });
       actions.appendChild(editBtn);
     }
-    var pvBtn = el('button', 'btn btn-primary', '进入星球 →');   // 2026-12-24 批 7：星球视图入口
+    var pvBtn = el('button', 'btn btn-primary', '进入星球 →');
     pvBtn.type = 'button';
     pvBtn.addEventListener('click', function () { pvOpen(p.id); });
     actions.appendChild(pvBtn);
-    var mobA = state.remote ? mobileLinkEl(p, 'btn') : null;      // 2026-12-25 批 8：手机端直达该中枢的手机端页面
+    var mobA = state.remote ? mobileLinkEl(p, 'btn') : null;      // 手机端直达该中枢的手机端页面
     if (mobA) actions.appendChild(mobA);
     body.appendChild(actions);
 
@@ -4622,8 +5068,13 @@
     body.appendChild(card);
 
     var actions = el('div', 'drawer-actions');
-    var openBtn = el('button', 'btn btn-primary', state.remote ? '在电脑上打开' : '打开');
+    var blocked = isRemoteBlocked(p);
+    var openBtn = el('button', 'btn btn-primary', blocked ? '该入口需在电脑上打开' : (state.remote ? '在电脑上打开' : '打开'));
     openBtn.type = 'button';
+    if (blocked) {
+      openBtn.disabled = true;
+      openBtn.title = '该入口需在电脑上打开（手机端默认只允许目录 / 文件 / 网页入口）';
+    }
     openBtn.addEventListener('click', function () { openSatellite(p.id, sat); });
     actions.appendChild(openBtn);
     if (!state.remote) {
@@ -4650,7 +5101,7 @@
     var contents = el('div', 'sat-contents');
     body.appendChild(contents);
     if (state.remote) {
-      contents.appendChild(el('p', 'drawer-empty', '手机端只读：目录内容请在电脑上查看'));
+      contents.appendChild(el('p', 'drawer-empty', '手机端：只看状态 + 叫电脑打开；不能改配置（目录内容请在电脑上查看）'));
       return;
     }
     contents.appendChild(el('p', 'drawer-empty', '读取目录内容…'));
@@ -4700,7 +5151,7 @@
     });
   }
 
-  /* 批 10：删除＝移入黑洞世界（回收站，可恢复）；不再弹确认框，改成 toast「撤销」8 秒 */
+  /* 删除＝移入黑洞世界（回收站，可恢复）；不再弹确认框，改成 toast「撤销」8 秒 */
   function softDeletePlanet(pid, name, after) {
     postJson('/api/edit/delete', { id: pid }, 10000).then(function (data) {
       setLauncherOnline(true);
@@ -4709,7 +5160,7 @@
         return;
       }
       applyConfigTweened(data.config);
-      if (state.drawer && state.drawer.planetId === pid) closeDrawer();
+      if (state.drawer && state.drawer.planetId === pid) { state.editDirty = false; closeDrawer(true); }
       if (state.bh.view) renderBhWorld();
       toast('「' + name + '」已移入黑洞世界（回收站）', 8000, {
         label: '撤销',
@@ -4720,6 +5171,54 @@
       setLauncherOnline(false);
       toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 5200);
     });
+  }
+
+  /* 批 17 R4-17：设置里「隐藏 / 锁定」小操作只刷新这一行，不整页 renderSettings 重建、不整页 applyConfig */
+  function mgmtSubText(p) {
+    var t = p.id + ' · ' + (TIER_LABEL[p.tier] || p.tier) + (isKuiper(p) ? '（柯伊伯带）' : '');
+    if (p.hidden) t += ' · 已隐藏';
+    if (p.locked) t += ' · 已锁定';
+    return t;
+  }
+
+  function applyMgmtRowState(row, p) {
+    row.classList.toggle('is-hidden', !!p.hidden);
+    var sub = row.querySelector('.mgmt-sub');
+    if (sub) sub.textContent = mgmtSubText(p);
+    var eye = row.querySelector('.mgmt-flag-eye');
+    if (eye) {
+      eye.textContent = p.hidden ? '显示' : '隐藏';
+      eye.setAttribute('aria-pressed', p.hidden ? 'true' : 'false');
+      eye.title = p.hidden ? '恢复显示：重新出现在星图、列表、搜索和最近打开' : '隐藏：从星图、列表、搜索、最近打开中全部消失，只在这里可见、可恢复';
+      eye.setAttribute('aria-label', (p.hidden ? '恢复显示 ' : '隐藏 ') + p.name);
+    }
+    var lock = row.querySelector('.mgmt-flag-lock');
+    if (lock) {
+      lock.textContent = p.locked ? '解锁' : '锁定';
+      lock.setAttribute('aria-pressed', p.locked ? 'true' : 'false');
+      lock.title = p.locked ? '解锁：恢复编辑、允许删除、重新参与自动重排' : '锁定：只读 + 禁止删除 + 固定轨道（不参与自动重排）';
+      lock.setAttribute('aria-label', (p.locked ? '解锁 ' : '锁定 ') + p.name);
+    }
+    var edit = row.querySelector('.mgmt-edit');
+    if (edit) {
+      edit.disabled = !!p.locked;
+      edit.title = p.locked ? '已锁定：先解锁再编辑' : '';
+    }
+    var del = row.querySelector('.mgmt-del');
+    if (del) {
+      del.disabled = !!p.locked;
+      del.title = p.locked ? '已锁定：先解锁再删除' : '';
+    }
+  }
+
+  function refreshMgmtRow(pid) {
+    if (!drawerBody) return;
+    var p = state.byId.get(pid);
+    if (!p) return;
+    var rows = drawerBody.querySelectorAll('.mgmt-row');
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].dataset && rows[i].dataset.id === pid) applyMgmtRowState(rows[i], p);
+    }
   }
 
   function setPlanetFlag(pid, patch, after) {
@@ -4735,7 +5234,18 @@
         else state.fixedR.delete(pid);
       }
       toast(data.message || '已保存', 2800);
-      applyConfig(data.config);
+      if (typeof patch.locked === 'boolean') {
+        // 锁定 / 解锁：不改排序也不改轨道 → 只改内存里的标记这一行（不整页 applyConfig 重建）
+        var p = state.byId.get(pid);
+        if (p && data.config) {
+          var np = (data.config.planets || []).filter(function (x) { return x && x.id === pid; })[0];
+          if (np) p.locked = !!np.locked;
+        }
+      } else {
+        // 隐藏 / 显示会改可见名单与轨道排布 → 重建星图但保留缩放 / 平移，不重建设置抽屉
+        applyConfig(data.config, { keepView: true });
+      }
+      refreshMgmtRow(pid);
       if (after) after();
     }).catch(function () {
       setLauncherOnline(false);
@@ -4764,7 +5274,7 @@
   }
 
   function refreshPresetSelect(sel, btn, hint) {
-    requestJson('/api/presets', { cache: 'no-store' }, 6000).then(function (data) {
+    getJson('/api/presets', 6000).then(function (data) {
       if (!data || !data.ok) throw new Error('bad');
       var items = data.presets || [];
       sel.textContent = '';
@@ -4850,6 +5360,321 @@
     return sec;
   }
 
+  /* 批 18 R4-20：路径健康检查（只读列出；任何修复都必须用户确认后才写，走 /api/edit/planet 的备份 + 校验流程） */
+  var HEALTH_KIND_LABEL = { 'planet-path': '行星目录', 'entry-target': '入口目标', 'satellite-path': '卫星路径' };
+
+  function healthItemTitle(it) {
+    var kind = HEALTH_KIND_LABEL[it.kind] || it.kind || '路径';
+    var name = it.planetName || it.planetId || '';
+    if (it.kind === 'satellite-path') name += ' · 卫星 ' + (it.satName || it.satId || '');
+    return kind + '：' + name;
+  }
+
+  function fillHealthSection(sec) {
+    var host = sec.querySelector('.health-body');
+    if (!host) return;
+    host.textContent = '';
+    var items = state.pathsBad || [];
+    if (!items.length) {
+      host.appendChild(el('p', 'drawer-hint', '路径健康：0 失效（行星目录 / 卫星路径 / 入口目标都存在）。'));
+      return;
+    }
+    host.appendChild(el('p', 'metric-summary', '发现 ' + items.length + ' 处路径失效（只读提示，不会自动改配置）：'));
+    var list = el('div', 'health-list');
+    items.forEach(function (it) {
+      var row = el('div', 'health-row');
+      row.dataset.kind = it.kind || '';
+      row.dataset.planet = it.planetId || '';
+      row.appendChild(el('p', 'health-title', healthItemTitle(it)));
+      row.appendChild(el('p', 'health-raw', '字段 ' + (it.field || '') + ' · ' + (it.raw || '（空）')));
+      row.appendChild(el('p', 'health-msg', it.message || '路径不存在'));
+      var acts = el('div', 'health-acts');
+      var editBtn = el('button', 'mini-btn', '去编辑');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', function () {
+        var p = state.byId.get(it.planetId);
+        if (!p) { toast('这颗星球已不在配置里', 3000); return; }
+        if (state.mode !== 'edit') setMode('edit');
+        openDrawer({ type: 'edit', planetId: it.planetId });
+      });
+      acts.appendChild(editBtn);
+      if (it.kind === 'planet-path' || it.kind === 'satellite-path') {
+        var rmBtn = el('button', 'mini-btn mini-danger', it.kind === 'planet-path' ? '移除路径绑定' : '移除该卫星');
+        rmBtn.type = 'button';
+        rmBtn.addEventListener('click', function () {
+          var oldBox = row.querySelector('.confirm-box');
+          if (oldBox) oldBox.parentNode.removeChild(oldBox);
+          var box = el('div', 'confirm-box health-confirm');
+          box.setAttribute('role', 'group');
+          box.setAttribute('aria-label', '确认修复路径');
+          box.appendChild(el('p', 'confirm-text', it.kind === 'planet-path'
+            ? '确认把「' + (it.planetName || it.planetId) + '」的路径绑定移除？只改 planets.json，磁盘目录不会动。'
+            : '确认从「' + (it.satName || it.satId) + '」移除卫星绑定？只改 planets.json，磁盘目录不会动。'));
+          var cancelBtn = el('button', 'mini-btn', '取消');
+          cancelBtn.type = 'button';
+          var okBtn = el('button', 'mini-btn mini-danger', '确认移除');
+          okBtn.type = 'button';
+          cancelBtn.addEventListener('click', function () {
+            if (box.parentNode) box.parentNode.removeChild(box);
+            rmBtn.focus();
+          });
+          okBtn.addEventListener('click', function () {
+            okBtn.disabled = true;
+            fixPathIssue(it, it.kind === 'planet-path' ? 'remove-path' : 'remove-sat');
+          });
+          box.appendChild(cancelBtn);
+          box.appendChild(okBtn);
+          row.appendChild(box);
+          okBtn.focus();
+        });
+        acts.appendChild(rmBtn);
+      }
+      row.appendChild(acts);
+      list.appendChild(row);
+    });
+    host.appendChild(list);
+  }
+
+  function buildHealthSection() {
+    var sec = el('section', 'drawer-section health-sec');
+    sec.id = 'health-section';
+    sec.appendChild(el('h3', 'drawer-section-title', '健康检查（路径）'));
+    var head = el('div', 'health-head');
+    var checkBtn = el('button', 'mini-btn', '重新检查');
+    checkBtn.type = 'button';
+    checkBtn.id = 'health-check';
+    checkBtn.addEventListener('click', function () {
+      checkBtn.disabled = true;
+      refreshPathsHealth().then(function () { checkBtn.disabled = false; });
+    });
+    head.appendChild(checkBtn);
+    sec.appendChild(head);
+    sec.appendChild(el('div', 'health-body'));
+    fillHealthSection(sec);
+    return sec;
+  }
+
+  function refreshPathsHealth() {
+    if (state.remote) return Promise.resolve(null);
+    return getJson('/api/state', 8000).then(function (data) {
+      if (!data || !Array.isArray(data.pathsBad)) return null;
+      state.pathsBad = data.pathsBad;
+      var sec = document.getElementById('health-section');
+      if (sec && state.drawer && state.drawer.type === 'settings') fillHealthSection(sec);
+      return data.pathsBad;
+    }).catch(function () { return null; });
+  }
+
+  function fixPathIssue(it, action) {
+    var p = state.byId.get(it.planetId);
+    if (!p) { toast('这颗星球已不在配置里', 3000); refreshPathsHealth(); return; }
+    var raw = Object.assign({}, p);
+    if (action === 'remove-path') raw.path = '';
+    if (action === 'remove-sat') raw.satellites = (p.satellites || []).filter(function (s) { return s.id !== it.satId; });
+    postJson('/api/edit/planet', { planet: raw }, 12000).then(function (data) {
+      setLauncherOnline(true);
+      if (!data || !data.ok) {
+        toast((data && data.message) || '修复失败', 4200);
+        renderSettings();
+        return;
+      }
+      toast(data.message || '已保存修复', 3200);
+      applyConfig(data.config);
+      renderSettings();
+      refreshPathsHealth();
+    }).catch(function () {
+      setLauncherOnline(false);
+      toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 4200);
+    });
+  }
+
+  /* 批 19 R4-21：设置页「使用统计」块（GET /api/usage / 导出 Blob / 清空需确认 / 可关闭统计；不存搜索词与路径） */
+  var USAGE_SOURCE_LABEL = { map: '星图', list: '列表', search: '搜索', key: '快捷键', mobile: '手机' };
+  var USAGE_RESULT_LABEL = {
+    ok: '成功',
+    'fail-busy': '启动中（忙）',
+    'fail-forbidden': '手机端未放行',
+    'fail-missing': '配置里没有',
+    'fail-error': '打开失败',
+    fail: '失败'
+  };
+
+  function usageSummaryLines(events) {
+    var list = Array.isArray(events) ? events : [];
+    var wk = startOfWeek(new Date());
+    var weekOk = 0;
+    var okMs = [];
+    var okKids7 = {};
+    var fail = {};
+    var sources = { map: 0, list: 0, search: 0, key: 0, mobile: 0 };
+    var sourceTotal = 0;
+    var searchTotal = 0;
+    var searchHit = 0;
+    var weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
+    list.forEach(function (ev) {
+      if (!ev || !ev.kind) return;
+      var d = ev.ts ? new Date(ev.ts) : null;
+      var t = d && !isNaN(d.getTime()) ? d.getTime() : 0;
+      if (ev.kind === 'open') {
+        var op = ev.open || {};
+        if (op.result === 'ok') {
+          if (d && !isNaN(d.getTime()) && d >= wk) weekOk += 1;
+          if (typeof op.ms === 'number') okMs.push(op.ms);
+          if (t >= weekAgo && op.kid) okKids7[op.kid] = true;
+        } else {
+          var key = op.result || 'fail';
+          fail[key] = (fail[key] || 0) + 1;
+        }
+        var src = ev.source || 'map';
+        sources[src] = (sources[src] || 0) + 1;
+        sourceTotal += 1;
+      } else if (ev.kind === 'search') {
+        searchTotal += 1;
+        if (ev.search && ev.search.hit) searchHit += 1;
+      }
+    });
+    var lines = [];
+    lines.push('本周成功打开：' + weekOk + ' 次（自 ' + (wk.getMonth() + 1) + ' 月 ' + wk.getDate() + ' 日周一起）');
+    lines.push('打开耗时中位数：' + fmtMs(medianOf(okMs)) + '（成功 ' + okMs.length + ' 次）');
+    lines.push('7 天内用过的入口：' + Object.keys(okKids7).length + ' 个');
+    var srcParts = Object.keys(sources).filter(function (k) { return sources[k] > 0; }).map(function (k) {
+      return (USAGE_SOURCE_LABEL[k] || k) + ' ' + Math.round(sources[k] / sourceTotal * 100) + '%';
+    });
+    lines.push('来源占比：' + (sourceTotal ? srcParts.join(' · ') : '—'));
+    var failKeys = Object.keys(fail);
+    lines.push('失败原因：' + (failKeys.length ? failKeys.map(function (k) {
+      return (USAGE_RESULT_LABEL[k] || k) + ' × ' + fail[k];
+    }).join(' · ') : '无'));
+    lines.push('搜索命中率：' + (searchTotal ? Math.round(searchHit / searchTotal * 100) + '%（' + searchHit + ' / ' + searchTotal + ' 次）' : '—'));
+    return lines;
+  }
+
+  function fillUsageSection(sec) {
+    var host = sec.querySelector('.usage-body');
+    if (!host) return;
+    host.textContent = '';
+    var enabled = state.usageEnabled !== false;
+    var toggleBtn = sec.querySelector('#usage-toggle');
+    if (toggleBtn) toggleBtn.textContent = enabled ? '关闭统计' : '开启统计';
+    var exportBtn = sec.querySelector('#usage-export');
+    var clearBtn = sec.querySelector('#usage-clear');
+    var hasEvents = !!(state.usageEvents && state.usageEvents.length);
+    if (exportBtn) exportBtn.disabled = !hasEvents;
+    if (clearBtn) clearBtn.disabled = !hasEvents;
+    if (!enabled) host.appendChild(el('p', 'drawer-hint', '使用统计已关闭：之后不再写入本机 usage-events.json（0 写盘）。'));
+    if (!hasEvents) {
+      host.appendChild(el('p', 'drawer-hint', '还没有使用记录：点开中枢、搜索、切模式、开抽屉后会出现（只记聚合字段，不记搜索词与路径）。'));
+      return;
+    }
+    usageSummaryLines(state.usageEvents).forEach(function (line, i) {
+      host.appendChild(el('p', i === 0 ? 'metric-summary usage-line' : 'metric-summary', line));
+    });
+    host.appendChild(el('p', 'drawer-hint', '记录在本机 usage-events.json（最多 ' + (state.usageLimit || 1000) + ' 条，不上云）；导出 JSON 只含事件数组。'));
+  }
+
+  function loadUsageSection(sec) {
+    return getJson('/api/usage', 8000).then(function (data) {
+      if (!data || !data.ok) return;
+      state.usageEnabled = data.enabled !== false;
+      state.usageEvents = Array.isArray(data.events) ? data.events : [];
+      state.usageLimit = data.limit || 1000;
+      var host = (sec && sec.isConnected) ? sec : document.getElementById('usage-section');
+      if (host) fillUsageSection(host);
+    }).catch(function () { /* 读不到统计不打扰 */ });
+  }
+
+  function exportUsage() {
+    var payload = { exportedAt: new Date().toISOString(), events: state.usageEvents || [] };
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    var d = new Date();
+    var stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+    a.href = url;
+    a.download = '太阳系-使用统计-' + stamp + '.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  function buildUsageSection() {
+    var sec = el('section', 'drawer-section usage-sec');
+    sec.id = 'usage-section';
+    sec.appendChild(el('h3', 'drawer-section-title', '使用统计（本机）'));
+    var acts = el('div', 'usage-acts');
+    var toggleBtn = el('button', 'mini-btn', '关闭统计');
+    toggleBtn.type = 'button';
+    toggleBtn.id = 'usage-toggle';
+    toggleBtn.addEventListener('click', function () {
+      var want = state.usageEnabled === false;
+      toggleBtn.disabled = true;
+      postJson('/api/usage/config', { enabled: want }, 8000).then(function (data) {
+        toggleBtn.disabled = false;
+        if (!data || !data.ok) { toast((data && data.message) || '切换统计开关失败', 3600); return; }
+        state.usageEnabled = data.enabled !== false;
+        toast(data.message || (state.usageEnabled ? '已开启使用统计' : '已关闭使用统计'), 2800);
+        fillUsageSection(sec);
+      }).catch(function () {
+        toggleBtn.disabled = false;
+        setLauncherOnline(false);
+        toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 4200);
+      });
+    });
+    var exportBtn = el('button', 'mini-btn', '导出 JSON');
+    exportBtn.type = 'button';
+    exportBtn.id = 'usage-export';
+    exportBtn.addEventListener('click', exportUsage);
+    var clearBtn = el('button', 'mini-btn mini-danger', '清空');
+    clearBtn.type = 'button';
+    clearBtn.id = 'usage-clear';
+    clearBtn.addEventListener('click', function () {
+      var old = sec.querySelector('.usage-confirm');
+      if (old) old.parentNode.removeChild(old);
+      var box = el('div', 'confirm-box usage-confirm');
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', '确认清空使用统计');
+      box.appendChild(el('p', 'confirm-text', '确认清空本机使用统计（usage-events.json 里的事件清空，不可撤销）？'));
+      var cancelBtn = el('button', 'mini-btn', '取消');
+      cancelBtn.type = 'button';
+      var okBtn = el('button', 'mini-btn mini-danger', '确认清空');
+      okBtn.type = 'button';
+      cancelBtn.addEventListener('click', function () {
+        if (box.parentNode) box.parentNode.removeChild(box);
+        clearBtn.focus();
+      });
+      okBtn.addEventListener('click', function () {
+        okBtn.disabled = true;
+        postJson('/api/usage/clear', { confirm: true }, 8000).then(function (data) {
+          if (!data || !data.ok) {
+            okBtn.disabled = false;
+            toast((data && data.message) || '清空失败', 3600);
+            return;
+          }
+          state.usageEvents = [];
+          toast(data.message || '已清空使用统计', 2800);
+          loadUsageSection(sec);
+        }).catch(function () {
+          okBtn.disabled = false;
+          setLauncherOnline(false);
+          toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 4200);
+        });
+      });
+      box.appendChild(cancelBtn);
+      box.appendChild(okBtn);
+      sec.appendChild(box);
+      okBtn.focus();
+    });
+    acts.appendChild(toggleBtn);
+    acts.appendChild(exportBtn);
+    acts.appendChild(clearBtn);
+    sec.appendChild(acts);
+    sec.appendChild(el('div', 'usage-body'));
+    fillUsageSection(sec);
+    loadUsageSection(sec);
+    return sec;
+  }
+
   function renderSettings() {
     setDrawerHead('中枢设置', '管理太阳系里的行星：新建 / 编辑 / 隐藏 / 锁定 / 删除；改动写回 planets.json');
     var body = drawerBody;
@@ -4885,32 +5710,146 @@
     presetRow.appendChild(presetSel);
     presetRow.appendChild(presetBtn);
     presetSec.appendChild(presetRow);
-    var presetHint = el('p', 'drawer-hint', '预设放在 presets/ 目录（每份是一整套 planets.json）；切换前会把当前配置备份到 _backups。');
+    var presetHint = el('p', 'drawer-hint', '预设放在 presets/ 目录（每份是一整套 planets.json）；切换前会先给你看差异，确认后才会写入，并把当前配置备份到 _backups。');
     presetSec.appendChild(presetHint);
+    var presetErr = el('p', 'form-error');
+    presetErr.setAttribute('role', 'alert');
+    presetErr.hidden = true;
+    presetSec.appendChild(presetErr);
     body.appendChild(presetSec);
     refreshPresetSelect(presetSel, presetBtn, presetHint);
+
+    var presetConfirm = null;
+    function clearPresetConfirm() {
+      if (presetConfirm && presetConfirm.parentNode) presetConfirm.parentNode.removeChild(presetConfirm);
+      presetConfirm = null;
+    }
+    function showPresetError(msg) {
+      presetErr.textContent = msg || '';
+      presetErr.hidden = !msg;
+    }
+    function presetDiffLine(it) {
+      var before = it.before || '（无）';
+      var after = it.after || '（无）';
+      return (it.name || it.id) + ' · ' + it.field + '：' + before + ' → ' + after;
+    }
+    function showPresetConfirm(name, data) {
+      clearPresetConfirm();
+      var box = el('div', 'confirm-box preset-confirm');
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', '确认切换预设');
+      box.appendChild(el('p', 'confirm-text', '预设「' + name + '」可能包含启动命令：请先核对差异，勾选确认后再切换。'));
+      var diff = (data && data.diff) || {};
+      var counts = diff.counts || {};
+      box.appendChild(el('p', 'confirm-sub preset-diff-summary',
+        '新增 ' + (counts.added || 0) + ' 颗 · 移除 ' + (counts.removed || 0) + ' 颗 · 字段改动 ' + (counts.changed || 0)
+        + ' 颗 · 命令 ' + (counts.commands || 0) + ' · 路径 ' + (counts.paths || 0) + ' · URL ' + (counts.urls || 0)));
+      var lines = [];
+      if (diff.added && diff.added.length) lines.push('新增 ID：' + diff.added.join('、'));
+      if (diff.removed && diff.removed.length) lines.push('移除 ID：' + diff.removed.join('、'));
+      (diff.commands || []).forEach(function (it) { lines.push('命令 · ' + presetDiffLine(it)); });
+      (diff.paths || []).forEach(function (it) { lines.push('路径 · ' + presetDiffLine(it)); });
+      (diff.urls || []).forEach(function (it) { lines.push('URL · ' + presetDiffLine(it)); });
+      if ((diff.changed || []).length) {
+        lines.push('其它字段改动：' + diff.changed.map(function (c) {
+          return (c.name || c.id) + '（' + (c.fields || []).join('、') + '）';
+        }).join('；'));
+      }
+      if (!lines.length) lines.push('与原配置没有字段差异（仍会写入同一份配置并生成备份）。');
+      var detail = el('div', 'preset-diff');
+      lines.slice(0, 40).forEach(function (line) { detail.appendChild(el('p', '', line)); });
+      if (lines.length > 40) detail.appendChild(el('p', '', '…还有 ' + (lines.length - 40) + ' 条差异未列出'));
+      box.appendChild(detail);
+      var chkWrap = el('label', 'f-check preset-ack');
+      var chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.id = 'preset-ack';
+      chkWrap.appendChild(chk);
+      chkWrap.appendChild(el('span', '', '我已看过差异，知道「预设可能包含启动命令」'));
+      box.appendChild(chkWrap);
+      var cancelBtn = el('button', 'mini-btn', '取消');
+      cancelBtn.type = 'button';
+      var okBtn = el('button', 'mini-btn mini-danger', '确认切换预设');
+      okBtn.type = 'button';
+      okBtn.disabled = true;
+      chk.addEventListener('change', function () { okBtn.disabled = !chk.checked; });
+      cancelBtn.addEventListener('click', function () {
+        clearPresetConfirm();
+        presetBtn.disabled = false;
+        presetBtn.focus();
+      });
+      okBtn.addEventListener('click', function () {
+        if (okBtn.disabled || !chk.checked) return;
+        okBtn.disabled = true;
+        cancelBtn.disabled = true;
+        okBtn.setAttribute('aria-busy', 'true');
+        okBtn.textContent = '切换中…';
+        postJson('/api/presets/apply', { name: name, confirm: true }, 12000).then(function (res) {
+          setLauncherOnline(true);
+          if (!res || !res.ok) {
+            okBtn.disabled = false;
+            cancelBtn.disabled = false;
+            okBtn.removeAttribute('aria-busy');
+            okBtn.textContent = '确认切换预设';
+            var msg = (res && res.message) || '切换预设失败';
+            showPresetError(msg);
+            toast(msg, 4200);
+            return;
+          }
+          showPresetError('');
+          toast(res.message || '已切换预设', 3600);
+          applyConfig(res.config);
+          renderSettings();
+        }).catch(function () {
+          okBtn.disabled = false;
+          cancelBtn.disabled = false;
+          okBtn.removeAttribute('aria-busy');
+          okBtn.textContent = '确认切换预设';
+          setLauncherOnline(false);
+          toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 4200);
+        });
+      });
+      box.appendChild(cancelBtn);
+      box.appendChild(okBtn);
+      presetConfirm = box;
+      presetSec.insertBefore(box, presetErr);
+      chk.focus();
+    }
     presetBtn.addEventListener('click', function () {
       var name = presetSel.value;
       if (!name) return;
+      clearPresetConfirm();
+      showPresetError('');
       presetBtn.disabled = true;
-      postJson('/api/presets/apply', { name: name }, 12000).then(function (data) {
+      presetBtn.setAttribute('aria-busy', 'true');
+      presetBtn.textContent = '读取差异…';
+      postJson('/api/presets/preview', { name: name }, 12000).then(function (data) {
         setLauncherOnline(true);
         presetBtn.disabled = false;
+        presetBtn.removeAttribute('aria-busy');
+        presetBtn.textContent = '切换预设';
         if (!data || !data.ok) {
-          toast((data && data.message) || '切换预设失败', 4200);
+          var msg = (data && data.message) || '读取预设差异失败';
+          showPresetError(msg);
+          toast(msg, 4200);
           return;
         }
-        toast(data.message || '已切换预设', 3600);
-        applyConfig(data.config);
-        renderSettings();
+        showPresetConfirm(name, data);
       }).catch(function () {
         presetBtn.disabled = false;
+        presetBtn.removeAttribute('aria-busy');
+        presetBtn.textContent = '切换预设';
         setLauncherOnline(false);
         toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 4200);
       });
     });
+    presetSel.addEventListener('change', function () {
+      clearPresetConfirm();
+      showPresetError('');
+      presetBtn.disabled = false;
+    });
 
-    /* 2026-12-23：界面 —— 左上角工具栏显示开关（默认隐藏，存 localStorage）；触屏（粗指针）整块隐藏 */
+    /* 界面 —— 左上角工具栏显示开关（默认隐藏，存 localStorage）；触屏（粗指针）整块隐藏 */
     var uiSec = el('section', 'drawer-section ui-sec');
     uiSec.appendChild(el('h3', 'drawer-section-title', '界面'));
     var tbRow = el('label', 'ui-check');
@@ -4930,8 +5869,29 @@
     var satRange = satRow.querySelector('input');
     if (satRange) satRange.addEventListener('input', function () { setPvSatSize(satRange.value); });
     uiSec.appendChild(satRow);
-    uiSec.appendChild(el('p', 'drawer-hint', '只影响进入星球后绕球公转的卫星点（越大越容易点到）；默认 16 px，立即生效并保存在本机浏览器。'));
+    uiSec.appendChild(el('p', 'drawer-hint', '默认 32 px，可调 ' + PV_SAT_MIN + '–' + PV_SAT_MAX + ' px；只影响进入星球后绕球公转的卫星点，立即生效并保存在本机浏览器。进入星球视图后点「卫星大小」还能逐颗单独调。'));
+    /* 批 17 R4-15：暂停公转总开关（与顶栏 / ⋯ 面板同一个，localStorage solar.pause） */
+    var opRow = el('label', 'ui-check');
+    var opChk = el('input');
+    opChk.type = 'checkbox';
+    opChk.id = 'ui-orbit-pause';
+    opChk.checked = !!state.orbitPaused;
+    opChk.addEventListener('change', function () { setOrbitPaused(opChk.checked); });
+    opRow.appendChild(opChk);
+    opRow.appendChild(el('span', '', '暂停公转（主图与星球视图一起停）'));
+    uiSec.appendChild(opRow);
+    /* 批 17 修补：悬停暂停公转（默认关，localStorage solar.hoverpause） */
+    var hpRow = el('label', 'ui-check');
+    var hpChk = el('input');
+    hpChk.type = 'checkbox';
+    hpChk.id = 'ui-hover-pause';
+    hpChk.checked = !!state.hoverPauseOn;
+    hpChk.addEventListener('change', function () { setHoverPause(hpChk.checked); });
+    hpRow.appendChild(hpChk);
+    hpRow.appendChild(el('span', '', '悬停暂停公转（默认关：行星不会突然停住；开：主图悬停 / 聚焦行星、星球视图指针停在球面时暂停该行星系公转）'));
+    uiSec.appendChild(hpRow);
     body.appendChild(uiSec);
+    body.appendChild(buildHealthSection());
 
     var actions = el('div', 'drawer-actions');
     var newBtn = el('button', 'btn btn-primary', '＋ 新建星球');
@@ -4955,47 +5915,53 @@
     var list = el('div', 'mgmt-list');
     state.planets.filter(function (p) { return !p.exile; }).slice().sort(function (a, b) { return (a.orbit || 0) - (b.orbit || 0); }).forEach(function (p) {
       var row = el('div', 'mgmt-row' + (p.hidden ? ' is-hidden' : ''));
+      row.dataset.id = p.id;
       var dot = el('span', 'dot');
       dot.style.background = planetColor(p);
       row.appendChild(dot);
       var meta = el('div', 'mgmt-meta');
       meta.appendChild(el('span', 'mgmt-name', p.name));
-      var subText = p.id + ' · ' + (TIER_LABEL[p.tier] || p.tier) + (isKuiper(p) ? '（柯伊伯带）' : '');
-      if (p.hidden) subText += ' · 已隐藏';
-      if (p.locked) subText += ' · 已锁定';
-      meta.appendChild(el('span', 'mgmt-sub', subText));
+      meta.appendChild(el('span', 'mgmt-sub', mgmtSubText(p)));
       row.appendChild(meta);
-      /* F8a：隐藏 / 锁定入口只在「中枢设置」这里出现 */
-      var eyeBtn = el('button', 'mini-btn mgmt-flag', p.hidden ? '显示' : '隐藏');
+      /* F8a：隐藏 / 锁定入口只在「中枢设置」这里出现；小操作只刷新这一行（批 17 R4-17） */
+      var eyeBtn = el('button', 'mini-btn mgmt-flag mgmt-flag-eye', p.hidden ? '显示' : '隐藏');
       eyeBtn.type = 'button';
       eyeBtn.setAttribute('aria-pressed', p.hidden ? 'true' : 'false');
       eyeBtn.title = p.hidden ? '恢复显示：重新出现在星图、列表、搜索和最近打开' : '隐藏：从星图、列表、搜索、最近打开中全部消失，只在这里可见、可恢复';
       eyeBtn.setAttribute('aria-label', (p.hidden ? '恢复显示 ' : '隐藏 ') + p.name);
-      eyeBtn.addEventListener('click', function () { setPlanetFlag(p.id, { hidden: !p.hidden }, renderSettings); });
+      eyeBtn.addEventListener('click', function () {
+        var cur = state.byId.get(p.id) || p;
+        setPlanetFlag(p.id, { hidden: !cur.hidden });
+      });
       row.appendChild(eyeBtn);
-      var lockBtn = el('button', 'mini-btn mgmt-flag', p.locked ? '解锁' : '锁定');
+      var lockBtn = el('button', 'mini-btn mgmt-flag mgmt-flag-lock', p.locked ? '解锁' : '锁定');
       lockBtn.type = 'button';
       lockBtn.setAttribute('aria-pressed', p.locked ? 'true' : 'false');
       lockBtn.title = p.locked ? '解锁：恢复编辑、允许删除、重新参与自动重排' : '锁定：只读 + 禁止删除 + 固定轨道（不参与自动重排）';
       lockBtn.setAttribute('aria-label', (p.locked ? '解锁 ' : '锁定 ') + p.name);
-      lockBtn.addEventListener('click', function () { setPlanetFlag(p.id, { locked: !p.locked }, renderSettings); });
+      lockBtn.addEventListener('click', function () {
+        var cur = state.byId.get(p.id) || p;
+        setPlanetFlag(p.id, { locked: !cur.locked });
+      });
       row.appendChild(lockBtn);
-      var editBtn = el('button', 'mini-btn', '编辑');
+      var editBtn = el('button', 'mini-btn mgmt-edit', '编辑');
       editBtn.type = 'button';
       editBtn.setAttribute('aria-label', '编辑 ' + p.name);
       if (p.locked) { editBtn.disabled = true; editBtn.title = '已锁定：先解锁再编辑'; }
       editBtn.addEventListener('click', function () {
-        if (p.locked) return;
+        var cur = state.byId.get(p.id) || p;
+        if (cur.locked) return;
         if (state.mode !== 'edit') setMode('edit');
         openDrawer({ type: 'edit', planetId: p.id });
       });
       row.appendChild(editBtn);
-      var delBtn = el('button', 'mini-btn mini-danger', '删除');
+      var delBtn = el('button', 'mini-btn mini-danger mgmt-del', '删除');
       delBtn.type = 'button';
       delBtn.setAttribute('aria-label', '删除 ' + p.name);
       if (p.locked) { delBtn.disabled = true; delBtn.title = '已锁定：先解锁再删除'; }
       delBtn.addEventListener('click', function () {
-        if (p.locked) return;
+        var cur = state.byId.get(p.id) || p;
+        if (cur.locked) return;
         softDeletePlanet(p.id, p.name, function () { renderSettings(); });
       });
       row.appendChild(delBtn);
@@ -5005,9 +5971,9 @@
 
     body.appendChild(el('p', 'drawer-hint', '左下角黑洞：鼠标移到星图最下方浮现，双击进入黑洞世界——回收站（丢入 / 删除）与流放区（流放）都在那里恢复。'));
     body.appendChild(buildMetricSection());
+    body.appendChild(buildUsageSection());
+    refreshPathsHealth();
   }
-
-  /* ---------- 编辑表单 ---------- */
 
   function textInput(id, value, placeholder, maxlength) {
     var input = el('input', 'input');
@@ -5161,6 +6127,8 @@
 
   function renderEdit(p, focusSat) {
     var isNew = !p;
+    state.editDirty = false;
+    state.leaveBox = null;
     var draft = isNew ? newPlanetTemplate() : JSON.parse(JSON.stringify(p));
     state.draftSats = (draft.satellites || []).map(function (s) { return { id: s.id, name: s.name || '', path: s.path || '', note: s.note || '' }; });
     state.entryDraft = entryToFields(draft.entry || null);
@@ -5181,6 +6149,16 @@
     var form = el('form', 'edit-form');
     form.noValidate = true;
     form.addEventListener('submit', function (ev) { ev.preventDefault(); saveDraft(isNew, showErr); });
+    // 批 17 R4-13：任何输入 / 选择改动都置 dirty（贴图文件选择不算，上传成功 / 清除时显式置位）
+    form.addEventListener('input', function (ev) {
+      if (ev.target && ev.target.id === 'ed-tex') return;
+      markEditDirty();
+    });
+    form.addEventListener('change', function (ev) {
+      var tg = ev.target;
+      if (tg && tg.tagName === 'INPUT' && String(tg.type || '').toLowerCase() === 'file') return;
+      markEditDirty();
+    });
     body.appendChild(form);
 
     form.appendChild(makeField('名称', textInput('ed-name', draft.name || '', '例如：知识库管理（最多 40 字）…', 40)));
@@ -5224,7 +6202,6 @@
       renderEntryArea(entryArea, etypeSel.value, state.entryDraft);
     });
 
-    // 外观
     form.appendChild(el('h3', 'drawer-section-title', '外观'));
     var colorInput = document.createElement('input');
     colorInput.type = 'color';
@@ -5286,7 +6263,7 @@
     ringWrap.appendChild(el('span', '', '带行星环'));
     form.appendChild(ringWrap);
 
-    // 批 12：贴图（材质球）—— 72px 材质球预览 + 选择图片 / 清除；上传只传 dataUrl（/api/texture），保存走 /api/edit/planet
+    // 贴图（材质球）—— 72px 材质球预览 + 选择图片 / 清除；上传只传 dataUrl（/api/texture），保存走 /api/edit/planet
     var texHidden = document.createElement('input');
     texHidden.type = 'hidden';
     texHidden.id = 'ed-tex';
@@ -5411,6 +6388,7 @@
             }
             texHidden.value = data.path;
             pvTexImgCache.delete(data.path);   // 同名覆盖：丢掉旧的加载缓存，下次进星球视图重新取图
+            markEditDirty();
             updateBall();
             texSay('已上传贴图（点「保存修改」后生效）', false);
           }).catch(function () {
@@ -5425,6 +6403,7 @@
     texClear.addEventListener('click', function () {
       if (!texHidden.value) { texSay('当前没有贴图', false); return; }
       texHidden.value = '';
+      markEditDirty();
       updateBall();
       texSay('已清除贴图（点「保存修改」后回到纯色 / 条纹 / 斑点）', false);
     });
@@ -5440,11 +6419,10 @@
     })()));
     form.appendChild(makeField('搜索别名（逗号分隔）', textInput('ed-aliases', (draft.aliases || []).join(', '), '可留空…', 0)));
 
-    // 卫星子模块
     form.appendChild(el('h3', 'drawer-section-title', '卫星子模块'));
     var satArea = el('div', 'sat-edit-list');
     form.appendChild(satArea);
-    form.appendChild(el('p', 'f-hint', '卫星的增删改随「保存修改」一起写入；路径基准是 planets.json 里的 root，也可填绝对路径；相对路径在 root 下找不到时会再按该星球目录解析。'));
+    form.appendChild(el('p', 'f-hint', '卫星的增删改随「保存修改」一起写入；路径基准是配置里的 root（如 D:\\Projects），也可填绝对路径；相对路径在 root 下找不到时会再按该星球目录解析。'));
     var addSatBtn = el('button', 'mini-btn', '＋ 新增卫星');
     addSatBtn.type = 'button';
     form.appendChild(addSatBtn);
@@ -5460,7 +6438,7 @@
         var nameIn = textInput('ed-sat-name-' + i, s.name, '卫星名称…', 40);
         nameIn.setAttribute('aria-label', '第 ' + (i + 1) + ' 颗卫星的名称');
         nameIn.addEventListener('input', function () { s.name = nameIn.value; });
-        var pathIn = textInput('ed-sat-path-' + i, s.path, '路径：相对 root 或绝对路径…', 0);
+        var pathIn = textInput('ed-sat-path-' + i, s.path, '路径：相对 root（如 D:\\Projects）或绝对路径…', 0);
         pathIn.setAttribute('aria-label', '第 ' + (i + 1) + ' 颗卫星的路径');
         pathIn.addEventListener('input', function () { s.path = pathIn.value; });
         var del = el('button', 'mini-btn mini-danger', '移除');
@@ -5469,6 +6447,7 @@
         del.addEventListener('click', function () {
           if (focusSat && focusSat === s.id) focusSat = null;
           state.draftSats.splice(i, 1);
+          markEditDirty();
           renderSatRows();
         });
         box.appendChild(nameIn);
@@ -5481,6 +6460,7 @@
     renderSatRows();
     addSatBtn.addEventListener('click', function () {
       state.draftSats.push({ id: 'sat-' + Math.random().toString(36).slice(2, 7), name: '', path: '', note: '' });
+      markEditDirty();
       renderSatRows(state.draftSats.length - 1);
     });
 
@@ -5501,7 +6481,8 @@
       delPlanet.type = 'button';
       delPlanet.addEventListener('click', function () {
         delPlanet.hidden = true;
-        softDeletePlanet(draft.id, draft.name || draft.id, function () { closeDrawer(); });
+        state.editDirty = false;
+        softDeletePlanet(draft.id, draft.name || draft.id, function () { closeDrawer(true); });
       });
       dangerRow.appendChild(delPlanet);
       body.appendChild(dangerRow);
@@ -5561,7 +6542,7 @@
           ring: !!document.getElementById('ed-ring').checked,
           color2: val('ed-color2')
         };
-        var customTex = val('ed-tex');   // 批 12：上传成功后的贴图相对路径（tex/<id>.png），清空则不写
+        var customTex = val('ed-tex');   // 上传成功后的贴图相对路径（tex/<id>.png），清空则不写
         if (customTex) lk.custom = customTex;
         return lk;
       })(),
@@ -5582,6 +6563,8 @@
       }
       toast(data.message || '已保存', 3200);
       state.entryDraft = {};
+      state.editDirty = false;
+      state.leaveBox = null;
       applyConfig(data.config);
       selectPlanet(obj.id, { push: true });
       openDrawer({ type: 'edit', planetId: obj.id });
@@ -5592,8 +6575,6 @@
     });
   }
 
-  /* ---------- 面板 / 引力 ---------- */
-
   function setPanel(open) {
     panelEl.hidden = !open;
     mainEl.classList.toggle('with-panel', open);
@@ -5601,7 +6582,7 @@
     btnList.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
-  /* 2026-12-24 批 6（R12）：手机顶栏折叠 —— ⋯ 面板开关 + compact-top 判定 */
+  /* 手机顶栏折叠 —— ⋯ 面板开关 + compact-top 判定 */
   function openMorePanel(open) {
     if (!morePanelEl || !moreBtn) return;
     morePanelEl.hidden = !open;
@@ -5627,7 +6608,7 @@
     legendEl.hidden = !on;
   }
 
-  /* 2026-12-25 批 8：按当前开关重建地图；buildSky 会重建引力线层（display 置回 none），
+  /* 按当前开关重建地图；buildSky 会重建引力线层（display 置回 none），
      所以重建后必须按 state.gravity 重新应用 —— 修「勾着引力线开关柯伊伯带后引力线失效」 */
   function kuiperRebuild() {
     if (state.kuiperTimer) { clearTimeout(state.kuiperTimer); state.kuiperTimer = 0; }
@@ -5638,7 +6619,7 @@
     if (state.selected) selectPlanet(state.selected, { push: false });
   }
 
-  /* 柯伊伯带：默认不渲染，图例开关状态存 localStorage；批 8：开启渐次淡入、关闭先淡出再重建 */
+  /* 柯伊伯带：默认不渲染，图例开关状态存 localStorage；开启渐次淡入、关闭先淡出再重建 */
   function setKuiper(on) {
     on = !!on;
     try { window.localStorage.setItem(KUIPER_KEY, on ? '1' : '0'); } catch (e) { /* 隐私模式禁用 storage 时忽略 */ }
@@ -5667,10 +6648,41 @@
     }
   }
 
-  /* ---------- 初始化 ---------- */
+  /* 批 17 R4-15：「暂停公转」总开关（存 localStorage solar.pause）；开 = 主图静止 */
+  function setOrbitPaused(on, silent) {
+    on = !!on;
+    state.orbitPaused = on;
+    try { window.localStorage.setItem(ORBIT_PAUSE_KEY, on ? '1' : '0'); } catch (e) { /* 隐私模式忽略 */ }
+    if (chkOrbitPause) chkOrbitPause.checked = on;
+    if (moreOrbitPause) moreOrbitPause.checked = on;
+    var uiChk = document.getElementById('ui-orbit-pause');
+    if (uiChk) uiChk.checked = on;
+    // 不停止 rAF（拖拽跟手 / 落位动画仍要逐帧 draw），只让 tick 跳过所有星球的角度推进
+    if (on) {
+      state.planets.forEach(function (p) {
+        var ra = state.angles.get(p.id);
+        if (ra) ra.sats.forEach(function (s) { s._dt = 0; });
+      });
+      draw();
+    } else {
+      startLoop();
+    }
+    if (!silent) toast(on ? '已暂停公转' : '已恢复公转', 1800);
+  }
 
-  function isTypingTarget(ev) {
-    var t = ev.target;
+  /* 批 17 修补：悬停 / 聚焦暂停公转改为用户可选项（默认关：行星不会突然停住；主图与星球视图统一受控） */
+  function setHoverPause(on, silent) {
+    on = !!on;
+    state.hoverPauseOn = on;
+    try { window.localStorage.setItem(HOVER_PAUSE_KEY, on ? '1' : '0'); } catch (e) { /* 隐私模式忽略 */ }
+    var uiChk = document.getElementById('ui-hover-pause');
+    if (uiChk) uiChk.checked = on;
+    if (!silent) toast(on ? '已开启：悬停 / 聚焦行星时暂停公转' : '已关闭：悬停行星不再暂停公转', 2200);
+  }
+
+  /* 文字输入控件（输入框 / textarea / select / contenteditable）：在里面不触发任何单键快捷键 */
+  function isTextInputTarget(ev) {
+    var t = ev && ev.target;
     if (!t) return false;
     var tag = t.tagName || '';
     if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
@@ -5680,6 +6692,17 @@
       return !(type === 'checkbox' || type === 'radio' || type === 'range' || type === 'button' || type === 'submit' || type === 'reset' || type === 'file');
     }
     return !!t.isContentEditable;
+  }
+
+  /* 批 17 R4-14：背景快捷键隔离 —— 文字输入之外，抽屉内任意控件、焦点在按钮类控件（含星球 role=button）上
+     也不触发 `/` 与 `1–6`，避免在面板里操作时误开后台入口 */
+  function isTypingTarget(ev) {
+    if (isTextInputTarget(ev)) return true;
+    var t = ev && ev.target;
+    if (!t) return false;
+    if (drawerEl && drawerEl.contains(t)) return true;
+    if (t.closest && t.closest('button, a[href], [role="button"], [role="tab"], [role="slider"], [role="switch"]')) return true;
+    return false;
   }
 
   function initListeners() {
@@ -5716,7 +6739,7 @@
       if (!btn || btn.disabled) return;
       btn.disabled = true;
       btn.textContent = '刷新中…';
-      refreshStatus(true).then(function () {   // 2026-12-26：手动刷新绕开服务端 30 秒缓存
+      refreshStatus(true).then(function () {   // 手动刷新绕开服务端 30 秒缓存
         btn.disabled = false;
         btn.textContent = '刷新状态';
       });
@@ -5725,6 +6748,8 @@
     if (moreRefresh) moreRefresh.addEventListener('click', function () { doRefresh(moreRefresh); });
     if (moreGravity) moreGravity.addEventListener('change', function () { setGravity(moreGravity.checked); });
     if (moreKuiper) moreKuiper.addEventListener('change', function () { setKuiper(moreKuiper.checked); });
+    if (chkOrbitPause) chkOrbitPause.addEventListener('change', function () { setOrbitPaused(chkOrbitPause.checked); });
+    if (moreOrbitPause) moreOrbitPause.addEventListener('change', function () { setOrbitPaused(moreOrbitPause.checked); });
     if (moreList) moreList.addEventListener('click', function () {
       setPanel(true);
       closeMorePanel();
@@ -5824,9 +6849,9 @@
     stage.addEventListener('pointerup', onStagePanEnd);
     stage.addEventListener('pointercancel', onStagePanEnd);
     stage.addEventListener('lostpointercapture', onStagePanEnd);   // 拖动中指针被系统抢走时也能收尾
-    /* 批 9：编辑模式拖拽改轨（阈值 / 指针捕获 / 取消 / 落位）；点别处关掉流放确认条 */
+    /* 编辑模式拖拽改轨（阈值 / 指针捕获 / 取消 / 落位）；点别处关掉流放确认条 */
     stage.addEventListener('pointerdown', function (ev) {
-      if (state.dropBox && !(ev.target && ev.target.closest && ev.target.closest('.stage-confirm'))) closeDropConfirm();   // 批 10
+      if (state.dropBox && !(ev.target && ev.target.closest && ev.target.closest('.stage-confirm'))) closeDropConfirm();
       if (state.exileBox && !(ev.target && ev.target.closest && ev.target.closest('.stage-confirm'))) closeExileConfirm();
     });
     stage.addEventListener('pointermove', onPlanetDragMove);
@@ -5836,7 +6861,7 @@
     stage.addEventListener('click', onStageClickCapture, true);
     stage.addEventListener('dblclick', onStageDblClickCapture, true);
 
-    /* 批 10：黑洞入口（左下角）—— 鼠标单击不动作、双击进入；键盘 Tab 聚焦 + Enter / 空格进入 */
+    /* 黑洞入口（左下角）—— 鼠标单击不动作、双击进入；键盘 Tab 聚焦 + Enter / 空格进入 */
     if (bhDockEl) {
       bhDockEl.addEventListener('click', function (ev) {
         if (ev.detail === 0) bhOpen();
@@ -5846,7 +6871,7 @@
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); bhOpen(); }
       });
     }
-    /* 批 10：黑洞世界的返回 / 标签页（左右方向键切换）/ 清空回收站 */
+    /* 黑洞世界的返回 / 标签页（左右方向键切换）/ 清空回收站 */
     if (bhBackBtn) bhBackBtn.addEventListener('click', function () { bhClose(); });
     if (bhEmptyBtn) bhEmptyBtn.addEventListener('click', bhEmptyConfirm);
     if (bhTabTrash && bhTabExile) {
@@ -5895,34 +6920,43 @@
         if (ref && !ref.tr.hidden) { first = p; return true; }
         return false;
       });
-      if (first) openPlanet(first.id);
+      if (first) openPlanet(first.id, 'search');
     });
 
     document.addEventListener('keydown', function (ev) {
-      if (state.bh.view) { bhOnKey(ev); return; }       // 批 10：黑洞世界（Esc 返回太阳系）
-      if (state.planetView) { pvOnKey(ev); return; }   // 2026-12-24 批 7：星球视图键盘分支排在现有 Esc 处理之前
-      if (ev.key === 'Escape' && state.drag && state.drag.active) { ev.preventDefault(); cancelPlanetDrag(); return; }   // 批 9：Esc 取消拖拽
-      if (ev.key === 'Escape' && state.exileBox) { ev.preventDefault(); closeExileConfirm(); return; }                  // 批 9：Esc 关流放确认条
-      if (ev.key === 'Escape' && state.dropBox) { ev.preventDefault(); closeDropConfirm(); return; }                    // 批 10：Esc 关丢入确认条
+      if (state.bh.view) { bhOnKey(ev); return; }       // 黑洞世界（Esc：先关确认框 → 返回太阳系）
+      if (state.planetView) { pvOnKey(ev); return; }   // 星球视图键盘分支排在现有 Esc 处理之前
       if (ev.key === 'Escape') {
-        if (morePanelEl && !morePanelEl.hidden) { closeMorePanel(); return; }
-        if (state.drawer) { closeDrawer(); return; }
+        // 批 17 R4-14（Q5）Esc 层级：确认条 / 浮层 → 更多面板 → 抽屉 → 选中 → 列表面板
+        if (state.leaveBox && state.leaveBox.parentNode) { ev.preventDefault(); closeLeaveConfirm(true); return; }   // 编辑未保存确认条
+        if (state.drag && state.drag.active) { ev.preventDefault(); cancelPlanetDrag(); return; }   // 取消拖拽
+        if (state.exileBox) { ev.preventDefault(); closeExileConfirm(); return; }                  // 关流放确认条
+        if (state.dropBox) { ev.preventDefault(); closeDropConfirm(); return; }                    // 关丢入确认条
+        if (morePanelEl && !morePanelEl.hidden) {
+          closeMorePanel();
+          if (moreBtn) { try { moreBtn.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ } }
+          return;
+        }
+        if (state.drawer) { closeDrawer(); return; }      // 有未保存修改时 closeDrawer 自己弹就地确认条
+        if (state.selected) { clearSelection(); return; } // 清 state.selected + URL 的 p
         if (!panelEl.hidden) setPanel(false);
         return;
       }
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      if (isTypingTarget(ev)) return;
+      if (isTextInputTarget(ev)) return;                  // 文字输入中：不触发任何单键快捷键
       if (ev.key === '/') {
+        if (isTypingTarget(ev)) return;                   // 抽屉内 / 焦点在按钮类控件上：不触发
         ev.preventDefault();
         setPanel(true);
         searchEl.focus();
         return;
       }
       if (/^[1-6]$/.test(ev.key)) {
+        if (isTypingTarget(ev)) return;                   // 抽屉内 / 焦点在按钮类控件上：不触发
         var major = state.majors[Number(ev.key) - 1];
         if (major) {
           ev.preventDefault();
-          openPlanet(major.id);
+          openPlanet(major.id, 'key');
           return;
         }
       }
@@ -5935,14 +6969,21 @@
       if (lk === 'h') { ev.preventDefault(); if (!ev.repeat) setTool('hand'); return; }
     });
 
+    // 批 17 R4-13：编辑表单有未保存修改时，刷新 / 关标签页由浏览器拦一下
+    window.addEventListener('beforeunload', function (ev) {
+      if (!state.editDirty) return;
+      ev.preventDefault();
+      ev.returnValue = '';
+    });
+
     stage.addEventListener('pointermove', function (ev) {
       if (ev.pointerType === 'touch') return;
       if (state.tipFor) placeTip(ev.clientX, ev.clientY);
-      bhDockHotCheck(ev.clientX, ev.clientY);     // 批 10：指针到最下方 → 黑洞滑入
+      bhDockHotCheck(ev.clientX, ev.clientY);     // 指针到最下方 → 黑洞滑入
     });
 
     document.addEventListener('visibilitychange', function () {
-      if (state.bh.view) return;          // 批 10：黑洞世界开着时不跑主图 rAF
+      if (state.bh.view) return;          // 黑洞世界开着时不跑主图 rAF
       if (state.planetView) {
         if (document.hidden) pvStopLoop(); else pvStartLoop();
         return;
@@ -5951,7 +6992,12 @@
       else startLoop();
     });
 
-    /* 2026-12-24 批 7：星球视图 —— 视角交互（中键拖 / 手形左键拖 / 触屏单指）+ 滚轮 + 按钮 */
+    /* 星球视图 —— 视角交互（中键拖 / 手形左键拖 / 触屏单指）+ 滚轮 + 按钮 */
+    if (pvGlobeEl) {
+      // 批 17 R4-15：指针停在球面上 → 暂停自转与卫星公转（移开恢复）
+      pvGlobeEl.addEventListener('pointerenter', function () { if (state.planetView) state.planetView.pointerOn = true; });
+      pvGlobeEl.addEventListener('pointerleave', function () { if (state.planetView) state.planetView.pointerOn = false; });
+    }
     if (pvEl) {
       pvEl.addEventListener('pointerdown', pvPointerDown);
       pvEl.addEventListener('pointermove', pvPointerMove);
@@ -5968,7 +7014,12 @@
         pvSpinBtn.setAttribute('aria-pressed', pv.autoSpin ? 'true' : 'false');
       });
       if (pvOpenBtn) pvOpenBtn.addEventListener('click', function () {
-        if (state.planetView) openPlanet(state.planetView.id);
+        if (state.planetView) openPlanet(state.planetView.id, 'map');
+      });
+      // 批 17 修补：「卫星大小」面板 · 本星球恢复默认
+      var pvSatResetBtn = $('pv-sat-reset');
+      if (pvSatResetBtn) pvSatResetBtn.addEventListener('click', function () {
+        if (state.planetView && state.planetView.id) clearSatSizesForPlanet(state.planetView.id);
       });
       if (pvGlobeEl) pvGlobeEl.addEventListener('dblclick', function (ev) {
         if (ev.target && ev.target.closest && ev.target.closest('.pv-marker')) return;
@@ -5980,7 +7031,7 @@
         if (state.reduced) pvDraw(state.planetView);
       });
       window.addEventListener('popstate', function () {   // 手机系统返回键 / 手势 → 退出星球视图
-        if (state.bh.view) { bhClose(true); return; }     // 批 10：浏览器后退也退出黑洞世界
+        if (state.bh.view) { bhClose(true); return; }     // 浏览器后退也退出黑洞世界
         if (state.planetView) { pvPushed = false; pvClose(); }
       });
     }
@@ -6027,7 +7078,9 @@
     document.title = title + ' · 中枢总入口';
   }
 
-  function applyConfig(cfg) {
+  function applyConfig(cfg, opts) {
+    opts = opts || {};
+    var keepView = opts.keepView ? { zoom: state.view.zoom, cx: state.view.cx, cy: state.view.cy, zoomTouched: state.zoomTouched } : null;
     state.cfg = cfg;
     state.planets = (cfg.planets || []).slice().sort(function (a, b) {
       var ka = isKuiper(a) ? 1 : 0;
@@ -6053,6 +7106,14 @@
     buildRows();
     buildPaletteLegend();
     fitViewBox();
+    if (keepView) {
+      // 批 17 R4-17：小操作（隐藏 / 显示）重建星图时保留缩放与平移，不把视野拉回中心
+      state.view.zoom = clamp(keepView.zoom, ZOOM_MIN, ZOOM_MAX);
+      state.view.cx = keepView.cx;
+      state.view.cy = keepView.cy;
+      state.zoomTouched = keepView.zoomTouched;
+      applyView();
+    }
     updateRows();
     updateBadges();
     updateRecent();
@@ -6073,7 +7134,7 @@
       }
     }
     applyFilters();
-    if (state.bh && state.bh.view) renderBhWorld();     // 批 10
+    if (state.bh && state.bh.view) renderBhWorld();
   }
 
   function init(cfg, runtime, jobs, recent, metrics) {
@@ -6094,7 +7155,7 @@
       if (state.mode === 'preview') openDrawer({ type: 'preview', planetId: pid });
       else if (state.mode === 'edit') openDrawer({ type: 'edit', planetId: pid });
     }
-    // 批 8：刷新 / 直接打开 #planet/<id> 时恢复星球视图
+    // 刷新 / 直接打开 #planet/<id> 时恢复星球视图
     var hm = /^#planet\/(.+)$/.exec(location.hash || '');
     if (hm) {
       var hid = '';
@@ -6103,12 +7164,102 @@
       if (hp && !hp.hidden) pvOpen(hid, true);
       else { try { history.replaceState(null, '', location.pathname + location.search); } catch (e2) { /* 忽略 */ } }
     }
-    // 批 10：刷新 / 直接打开 #blackhole 时恢复黑洞世界
-    if (location.hash === '#blackhole' && !state.remote && !state.touchUi && !state.planetView) bhOpen(true);
+    // 刷新 / 直接打开 #blackhole 时恢复黑洞世界
+    if (location.hash === '#blackhole' && !state.remote && !state.planetView) bhOpen(true);
 
     setInterval(function () {
       if (!document.hidden) refreshStatus();
     }, STATUS_EVERY_MS);
+  }
+
+  function cfgRecoveryRow(item) {
+    var row = el('div', 'cfg-recovery-row');
+    var mainBox = el('div', 'cfg-recovery-main');
+    mainBox.appendChild(el('p', 'cfg-recovery-time', item.time || item.name || '备份'));
+    var detail = item.parseable
+      ? (item.planets + ' 颗星')
+      : '读不出来（不可解析）';
+    if (item.bytes) detail += ' · ' + Math.max(1, Math.round(item.bytes / 1024)) + ' KB';
+    if (item.title) detail += ' · ' + item.title;
+    mainBox.appendChild(el('p', 'cfg-recovery-sub', detail));
+    row.appendChild(mainBox);
+    if (!item.parseable) return row;
+    var names = (item.names || []).join('、');
+    if (item.planets > (item.names || []).length) names += ' …';
+    var preview = el('p', 'cfg-recovery-names', names);
+    preview.hidden = true;
+    row.appendChild(preview);
+    var acts = el('div', 'cfg-recovery-acts');
+    var pvBtn = el('button', 'mini-btn', '预览');
+    pvBtn.type = 'button';
+    pvBtn.setAttribute('aria-expanded', 'false');
+    var okBtn = el('button', 'mini-btn cfg-recovery-restore', '确认恢复这份');
+    okBtn.type = 'button';
+    okBtn.hidden = true;
+    pvBtn.addEventListener('click', function () {
+      preview.hidden = !preview.hidden;
+      pvBtn.textContent = preview.hidden ? '预览' : '收起';
+      pvBtn.setAttribute('aria-expanded', preview.hidden ? 'false' : 'true');
+      okBtn.hidden = preview.hidden;
+    });
+    okBtn.addEventListener('click', function () {
+      okBtn.disabled = true;
+      postJson('/api/config/restore', { file: item.name, confirm: true }, 10000).then(function (data) {
+        if (!data || !data.ok) {
+          okBtn.disabled = false;
+          toast((data && data.message) || '恢复失败', 4200);
+          return;
+        }
+        toast(data.message || '已恢复配置', 3000);
+        setTimeout(function () { location.reload(); }, 700);
+      }, function () {
+        okBtn.disabled = false;
+        toast('恢复请求失败：启动器没有响应', 3000);
+      });
+    });
+    acts.appendChild(pvBtn);
+    acts.appendChild(okBtn);
+    row.appendChild(acts);
+    return row;
+  }
+
+  function fillCfgRecovery(backups) {
+    var listEl = $('cfg-recovery-list');
+    var emptyEl = $('cfg-recovery-empty');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    var items = backups || [];
+    for (var i = 0; i < items.length; i++) listEl.appendChild(cfgRecoveryRow(items[i]));
+    if (emptyEl) emptyEl.hidden = items.length > 0;
+  }
+
+  function bindCfgRecoveryOnce() {
+    var box = $('cfg-recovery');
+    if (!box || box.getAttribute('data-bound') === '1') return;
+    box.setAttribute('data-bound', '1');
+    var refreshBtn = $('cfg-recovery-refresh');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', function () {
+        getJson('/api/config/backups', 6000).then(function (data) {
+          if (data && data.backups) fillCfgRecovery(data.backups);
+        }, function () {
+          toast('读不到备份列表：启动器没有响应', 3000);
+        });
+      });
+    }
+    var reloadBtn = $('cfg-recovery-reload');
+    if (reloadBtn) reloadBtn.addEventListener('click', function () { location.reload(); });
+  }
+
+  function showConfigRecovery(info) {
+    var box = $('cfg-recovery');
+    if (!box) return;
+    bindCfgRecoveryOnce();
+    var msgEl = $('cfg-recovery-msg');
+    if (msgEl) msgEl.textContent = (info && info.message) || '读不到 planets.json';
+    setLauncherOnline(true);
+    fillCfgRecovery((info && info.backups) || []);
+    box.hidden = false;
   }
 
   function boot() {
@@ -6143,7 +7294,7 @@
     gateSubmitEl = $('gate-submit');
     remoteBadgeEl = $('remote-badge');
     try { state.touchUi = window.matchMedia('(pointer: coarse)').matches; } catch (e) { state.touchUi = false; }
-    bhApplyAvailability();     // 批 10：触屏没有 hover → 黑洞入口不显示
+    bhApplyAvailability();     // 手机遥控端不显示黑洞入口（触屏 PC / 平板可用，批 17 R4-16）
     drawerEl = $('detail-panel');
     drawerTitle = $('detail-title');
     drawerSub = $('detail-sub');
@@ -6178,6 +7329,8 @@
     moreList = $('more-list');
     moreNarrow = $('more-narrow');
     moreVer = $('more-ver');
+    chkOrbitPause = $('chk-orbit-pause');
+    moreOrbitPause = $('more-orbit-pause');
     pvEl = $('planet-view');
     pvGlobeEl = $('pv-globe');
     pvCanvas = $('pv-gl');
@@ -6204,10 +7357,19 @@
     pvTipEl = $('pv-tip');
     try { state.kuiperOn = window.localStorage.getItem(KUIPER_KEY) === '1'; } catch (e) { state.kuiperOn = false; }
     try { state.toolbarOn = window.localStorage.getItem(TOOLBAR_KEY) === '1'; } catch (e) { state.toolbarOn = false; }
+    try { state.orbitPaused = window.localStorage.getItem(ORBIT_PAUSE_KEY) === '1'; } catch (e) { state.orbitPaused = false; }
+    if (chkOrbitPause) chkOrbitPause.checked = state.orbitPaused;
+    if (moreOrbitPause) moreOrbitPause.checked = state.orbitPaused;
+    try { state.hoverPauseOn = window.localStorage.getItem(HOVER_PAUSE_KEY) === '1'; } catch (e) { state.hoverPauseOn = false; }
     try {
       var satSaved = parseInt(window.localStorage.getItem(PV_SAT_KEY), 10);
       if (!isNaN(satSaved)) state.satSize = clamp(satSaved, PV_SAT_MIN, PV_SAT_MAX);
     } catch (e) { /* 隐私模式忽略 */ }
+    loadSatSizes();
+    if (satSaved === 16) {   // 批 17 修补：旧默认 16px → 新默认 32px（只迁旧默认值，不覆盖用户改过的其它值）
+      state.satSize = PV_SAT_DEFAULT;
+      try { window.localStorage.setItem(PV_SAT_KEY, String(state.satSize)); } catch (e) { /* 隐私模式忽略 */ }
+    }
     if (toolBarEl) toolBarEl.hidden = !state.toolbarOn;
     applyPvSatSize();
     if (moreVer) moreVer.textContent = VERSION_LABEL;
@@ -6216,11 +7378,14 @@
     initListeners();
 
     checkVersion();
-    requestJson('/api/state', { cache: 'no-store' }, 8000)
+    getJson('/api/state', 8000)
       .then(function (data) {
         if (handleAuthRequired(data)) return;
+        if (data && data.code === 'config-broken') { showConfigRecovery(data); return; }
         if (!data || !data.config) throw new Error('bad state');
         if (data.remote) applyRemoteMode();
+        state.remoteAllow = data.remoteAllow || [];
+        state.pathsBad = Array.isArray(data.pathsBad) ? data.pathsBad : [];
         setLauncherOnline(true);
         state.lastCheck = Date.parse(data.now) || Date.now();
         init(data.config, data.runtime, data.jobs, data.recent, data.metrics);
