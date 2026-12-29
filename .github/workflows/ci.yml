@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.12"]
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      - name: 装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 编译检查（启动器）
+        run: python -m py_compile launcher.py
+
+      - name: 后端单元测试
+        run: python -m unittest discover -s tests -v
+
+      - name: JS 语法检查
+        run: node --check solar-system.js
+
+      - name: 版本一致性检查
+        run: python tools/check_version.py
