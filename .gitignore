@@ -29,6 +29,13 @@ research-reports/
 # ---- 本机私有数据（批 3/4 新增） ----
 presets/
 open-metrics.json
+usage-events.json
 
 # ---- 自定义贴图（运行时上传，仅本机） ----
 tex/
+# ---- 批 15 新增的运行期产物（单实例锁 / 恢复前的坏配置副本）----
+.solar.lock
+planets.json.corrupt-*
+
+# ---- 批 21：发行打包产物 ----
+dist/
