@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: MIT
 """
 太阳系本地启动器。
 
@@ -14,7 +15,9 @@
 
 启动：python launcher.py --port 8799
 手机端：python launcher.py --port 8799 --lan（同 Wi-Fi 手机打开 http://<电脑局域网IP>:8799/，输入窗口里的手机口令）
-版本：APP_VERSION（v0.1.6，三段式 0.1.6）+ APP_BUILD（Build-261227.20，年份后两位+月+日.累计构建次数），与页面 solar-system.js 保持一致，
+数据位置：python launcher.py --data-dir D:\\solar-data（planets.json / _backups / presets / tex / 统计都在这里）；
+          python launcher.py --config D:\\somewhere\\planets.json（只换配置文件路径）
+版本：APP_VERSION（v0.1.7，三段式 0.1.7）+ APP_BUILD（Build-261229.21，年份后两位+月+日.累计构建次数），与页面 solar-system.js 保持一致，
 通过 GET /api/version 握手，版本不一致时页面顶部给出重启提示。
 """
 
@@ -60,8 +63,8 @@ METRICS_PATH = BASE / "open-metrics.json"
 USAGE_PATH = BASE / "usage-events.json"   # 批 19：本机使用度量（聚合字段、不存搜索词与路径、不联网）
 PRESETS_DIR = BASE / "presets"
 TEX_DIR = BASE / "tex"
-APP_VERSION = "0.1.6"
-APP_BUILD = "Build-261227.20"
+APP_VERSION = "0.1.7"
+APP_BUILD = "Build-261229.21"
 VERSION_TEXT = f"v{APP_VERSION} {APP_BUILD}"
 STARTED_AT = datetime.now().isoformat(timespec="seconds")
 DEFAULT_PORT = 8799
@@ -451,9 +454,37 @@ def config_mtime() -> float:
         return 0.0
 
 
+def apply_data_paths(config_path: str = "", data_dir: str = "") -> None:
+    """批 20 R4-28：把「程序目录 BASE」与「数据位置」解耦（--data-dir / --config）。
+
+    --data-dir 移动整套运行数据（planets.json / _backups / presets / tex / 统计 / 锁）；
+    --config 单独指定配置文件路径（优先于 --data-dir 里的 planets.json）。
+    都不传时保持原样：全部在 BASE 下。
+    """
+    global CONFIG_PATH, BACKUP_DIR, RECENT_PATH, METRICS_PATH, USAGE_PATH, PRESETS_DIR, TEX_DIR, LOCK_PATH
+    if data_dir:
+        d = Path(data_dir).expanduser().resolve()
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        CONFIG_PATH = d / "planets.json"
+        BACKUP_DIR = d / "_backups"
+        RECENT_PATH = d / "recent-opens.json"
+        METRICS_PATH = d / "open-metrics.json"
+        USAGE_PATH = d / "usage-events.json"
+        PRESETS_DIR = d / "presets"
+        TEX_DIR = d / "tex"
+        LOCK_PATH = d / ".solar.lock"
+    if config_path:
+        CONFIG_PATH = Path(config_path).expanduser().resolve()
+
+
 def root_path(cfg: dict) -> Path:
+    """路径基准：显式绝对路径照用；相对值固定相对 BASE（程序所在目录），不随启动时的当前工作目录漂移（批 20 R4-28）。"""
     root = cfg.get("root") or "."
-    return Path(root)
+    p = Path(root)
+    return p if p.is_absolute() else (BASE / p)
 
 
 def resolve(raw: str | None, cfg: dict) -> Path | None:
@@ -482,6 +513,198 @@ def resolve_planet_file(planet: dict, value: str | None, cfg: dict) -> Path | No
         if cand.exists():
             return cand
     return (base or root) / value
+
+
+def path_check(raw: str, cfg: dict | None = None) -> dict:
+    """批 20 R4-24：编辑表单路径实时校验（只读，不建目录、不写盘）。"""
+    value = _s(raw)
+    out: dict = {
+        "ok": True,
+        "empty": not bool(value),
+        "exists": False,
+        "isDir": False,
+        "isFile": False,
+        "inRoot": None,
+        "resolved": "",
+    }
+    if not value:
+        return out
+    p = Path(value)
+    if not p.is_absolute():
+        p = (root_path(cfg) if isinstance(cfg, dict) else BASE) / value
+    try:
+        exists = p.exists()
+        out["exists"] = bool(exists)
+        out["isDir"] = bool(p.is_dir()) if exists else False
+        out["isFile"] = bool(p.is_file()) if exists else False
+    except OSError:
+        pass
+    out["resolved"] = str(p)
+    try:
+        root = (root_path(cfg) if isinstance(cfg, dict) else BASE).resolve()
+        target = p.resolve()
+        out["inRoot"] = target == root or root in target.parents
+    except OSError:
+        out["inRoot"] = None
+    return out
+
+
+def pick_dialog(kind: str, initial: str = "", timeout: float = 120.0) -> dict:
+    """批 20 R4-24：tkinter 原生目录 / 文件选择框（独立线程 + 超时）。
+
+    无图形环境 / tkinter 不可用 / 取消 → {ok: False, canceled, message}，前端回退手动输入。
+    只在服务端本机回环调用（/api/pick-dir、/api/pick-file，手机端 403）。
+    """
+    if os.name != "nt" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        return {"ok": False, "canceled": False, "message": "当前环境没有图形界面：请直接手动输入路径"}
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except Exception as exc:   # pragma: no cover - 取决于本机 Python 是否带 tkinter
+        return {"ok": False, "canceled": False, "message": f"tkinter 不可用（{exc}）：请直接手动输入路径"}
+    result: dict = {"ok": False, "canceled": False, "message": ""}
+    start = initial.strip() if isinstance(initial, str) else ""
+    if start:
+        try:
+            if os.path.isfile(start):
+                start = os.path.dirname(start)
+        except OSError:
+            start = ""
+
+    def run() -> None:   # pragma: no cover - 真实弹窗在测试里被替换
+        try:
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                root.attributes("-topmost", True)
+            except Exception:
+                pass
+            if kind == "dir":
+                chosen = filedialog.askdirectory(title="选择目录", initialdir=start or str(BASE))
+            else:
+                chosen = filedialog.askopenfilename(title="选择文件", initialdir=start or str(BASE))
+            root.destroy()
+            if chosen:
+                result["ok"] = True
+                result["path"] = str(Path(chosen))
+            else:
+                result["canceled"] = True
+                result["message"] = "已取消选择"
+        except Exception as exc:
+            result["message"] = f"打开选择框失败：{exc}"
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        return {"ok": False, "canceled": False, "message": "选择框等待超时：请直接手动输入路径"}
+    return result
+
+
+INIT_DEFAULT_TIERS = {
+    "major": {"label": "主行星", "size": 1.6, "color": "#ffd166"},
+    "standard": {"label": "行星", "size": 1.0, "color": "#7cc4ff"},
+    "draft": {"label": "未点亮", "size": 0.55, "color": "#6b7280"},
+}
+
+
+def build_start_config(dir_value: str) -> tuple[dict | None, str]:
+    """批 20 R4-23：「选一个目录开始」生成草稿配置（一个目录入口 = 一颗行星）。"""
+    raw = _s(dir_value)
+    if not raw:
+        return None, "请先选一个目录（或手动填目录路径）"
+    p = Path(raw)
+    if not p.is_absolute():
+        p = BASE / raw
+    try:
+        if not p.exists():
+            return None, f"目录不存在：{raw}"
+        if not p.is_dir():
+            return None, f"这不是目录：{raw}"
+        p = p.resolve()
+    except OSError as exc:
+        return None, f"读不到这个目录：{exc}"
+    name = (p.name or "我的中枢")[:40]
+    parent = p.parent if p.name else p
+    cfg = {
+        "schema": "solar-system/planets@0.5",
+        "system": {"title": "太阳系", "subtitle": ""},
+        "root": str(parent),
+        "sun": {"label": "太阳", "dblclick": {"type": "none"}},
+        "tiers": copy.deepcopy(INIT_DEFAULT_TIERS),
+        "palettes": {},
+        "planets": [{
+            "id": "first-hub",
+            "name": name,
+            "tier": "standard",
+            "orbit": 1.0,
+            "size": 1.0,
+            "color": "#7cc4ff",
+            "status": "folder",
+            "path": str(p),
+            "entry": {"type": "folder", "target": str(p)},
+            "note": "第一个中枢：由首次启动向导创建；之后可在「编辑」模式里继续添加",
+            "satellites": [],
+            "aliases": [name[:30]],
+        }],
+        "blackhole": [],
+    }
+    ok_v, errs_v, normalized = validate_planets_config(cfg)
+    if not ok_v or normalized is None:
+        return None, "生成的草稿没通过校验：" + "；".join(errs_v[:3])
+    return normalized, ""
+
+
+def build_example_start_config() -> tuple[dict | None, str]:
+    """批 20 R4-23：「用示例星域开始」= 读 planets.example.json 并过统一校验。"""
+    src = BASE / "planets.example.json"
+    if not src.is_file():
+        return None, f"找不到示例配置 {src.name}：请确认它和 launcher.py 在同一个目录"
+    try:
+        raw = json.loads(src.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        return None, f"示例配置读不出来：{exc}"
+    ok_v, errs_v, normalized = validate_planets_config(raw)
+    if not ok_v or normalized is None:
+        return None, "示例配置没通过校验：" + "；".join(errs_v[:3])
+    return normalized, ""
+
+
+def ensure_example_dirs(cfg: dict) -> list[str]:
+    """示例星域的占位目录（等价于 初始化配置.cmd 的 mkdir 段）：只在相对路径下建，失败静默。"""
+    made: list[str] = []
+    root = root_path(cfg)
+    try:
+        root_res = root.resolve()
+    except OSError:
+        return made
+    for planet in cfg.get("planets") or []:
+        if not isinstance(planet, dict):
+            continue
+        raw = _s(planet.get("path"))
+        if not raw or os.path.isabs(raw) or raw.startswith("{root}"):
+            continue
+        try:
+            target = (root / raw).resolve()
+            if target != root_res and root_res not in target.parents:
+                continue   # 只建 root 之内的相对目录，不碰别处
+            target.mkdir(parents=True, exist_ok=True)
+            made.append(raw)
+        except OSError:
+            continue
+        for sat in planet.get("satellites") or []:
+            sraw = _s(sat.get("path")) if isinstance(sat, dict) else ""
+            if not sraw or os.path.isabs(sraw) or sraw.startswith("{root}"):
+                continue
+            try:
+                starget = (root / sraw).resolve()
+                if starget != root_res and root_res not in starget.parents:
+                    continue
+                starget.mkdir(parents=True, exist_ok=True)
+                made.append(sraw)
+            except OSError:
+                continue
+    return made
 
 
 def entry_target(planet: dict, key: str, cfg: dict) -> Path | None:
@@ -606,8 +829,35 @@ def port_open(host: str, port: int) -> bool:
         return False
 
 
+def http_health_ok(url: str, timeout: float = 0.8) -> bool:
+    """批 20 R4-26：可选健康检查——端口在线后再请求一次 healthUrl，200–399 才算可用；HEAD 不支持时退回 GET。"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        for method in ("HEAD", "GET"):
+            conn = cls(parsed.hostname, port, timeout=timeout)
+            try:
+                conn.request(method, path)
+                res = conn.getresponse()
+                status = res.status
+            finally:
+                conn.close()
+            if method == "HEAD" and status in (405, 501):
+                continue   # 有些服务不认 HEAD：换 GET 再试一次
+            return 200 <= status < 400
+        return False
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
 def runtime_for(planet: dict, cfg: dict) -> dict:
-    """单个行星的运行状态：路径是否存在、端口是否在线。"""
+    """单个行星的运行状态：路径是否存在、端口是否在线、可选 healthUrl 健康检查（R4-26）。"""
     path = resolve(planet.get("path"), cfg)
     info: dict = {
         "exists": bool(path and path.exists()),
@@ -620,6 +870,10 @@ def runtime_for(planet: dict, cfg: dict) -> dict:
         host, port = target
         info["port"] = port
         info["up"] = port_open(host, port)
+        health_url = _s(planet.get("healthUrl"))
+        if info["up"] is True and health_url:
+            # 端口亮着再看页面能不能用（结果随 all_runtime 的 30 秒 TTL 一起缓存）
+            info["health"] = http_health_ok(health_url)
     return info
 
 
@@ -1599,6 +1853,18 @@ def sanitize_planet(raw: dict, existing: dict | None, cfg: dict, strict_fs: bool
     if err:
         return None, err
     planet["entry"] = entry
+    if "healthUrl" in raw:
+        # 批 20 R4-26：可选健康检查地址（端口在线后再探一次页面）；留空 / 不传即清除
+        hurl = _s(raw.get("healthUrl"))
+        if hurl:
+            herr = validate_entry_url(hurl)
+            if herr:
+                return None, f"健康检查地址不合法：{herr}"
+            if len(hurl) > 300:
+                return None, "健康检查地址太长（最多 300 字符）"
+            planet["healthUrl"] = hurl
+        else:
+            planet.pop("healthUrl", None)
     if "look" in raw:
         look, err = sanitize_look(raw.get("look"), strict_fs=strict_fs)
         if err:
@@ -1687,6 +1953,7 @@ def validate_planets_config(data: dict) -> tuple[bool, list[str], dict | None]:
             ("path", str, "目录必须是字符串"),
             ("note", str, "说明必须是字符串"),
             ("status", str, "状态必须是字符串"),
+            ("healthUrl", str, "健康检查地址必须是字符串"),
             ("aliases", list, "aliases 必须是字符串列表"),
             ("hidden", bool, "hidden 必须是布尔值"),
             ("locked", bool, "locked 必须是布尔值"),
@@ -2415,6 +2682,10 @@ class Handler(BaseHTTPRequestHandler):
             "/api/usage/event",
             "/api/usage/clear",
             "/api/usage/config",
+            "/api/config/init",
+            "/api/pick-dir",
+            "/api/pick-file",
+            "/api/path-check",
         ):
             # 只接受 JSON 请求体，挡住跨站表单式请求
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -2477,6 +2748,24 @@ class Handler(BaseHTTPRequestHandler):
                 "enabled": on,
                 "message": "已开启使用统计" if on else "已关闭使用统计（之后 0 写盘）",
             })
+            return
+        if path == "/api/config/init":
+            # 批 20 R4-23：首次启动创建 planets.json（配置不存在时才允许，不覆盖已有配置）
+            self._handle_config_init(payload)
+            return
+        if path in ("/api/pick-dir", "/api/pick-file"):
+            # 批 20 R4-24：tkinter 原生选择框（本机 only；手机端已在 REMOTE_POST_ALLOWED 处 403）
+            initial = str(payload.get("initial") or "")
+            res = pick_dialog("dir" if path == "/api/pick-dir" else "file", initial)
+            self._send_json(res)
+            return
+        if path == "/api/path-check":
+            # 批 20 R4-24：路径实时校验（只读）；配置读不出来也能校验（inRoot 退回 BASE）
+            try:
+                cfg_now = load_config()
+            except ConfigLoadError:
+                cfg_now = None
+            self._send_json(path_check(str(payload.get("path") or ""), cfg_now))
             return
         cfg = load_config()
 
@@ -2678,6 +2967,44 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._send_json({"ok": False, "message": f"接口不存在：{path}（启动器版本 {VERSION_TEXT}，可关闭窗口后重新运行「启动-太阳系.cmd」）"}, 404)
+
+    def _handle_config_init(self, payload: dict) -> None:
+        """批 20 R4-23：首次启动创建 planets.json（本机 only；已存在 → 409 不覆盖）。"""
+        source = str(payload.get("source") or "").strip()
+        with _config_lock:
+            if CONFIG_PATH.exists():
+                self._send_json({
+                    "ok": False,
+                    "code": "conflict",
+                    "message": f"{CONFIG_PATH.name} 已经存在：不会覆盖，请直接使用或到「编辑」模式里修改",
+                }, 409)
+                return
+            if source == "example":
+                data, err = build_example_start_config()
+            elif source == "folder":
+                data, err = build_start_config(str(payload.get("dir") or ""))
+            else:
+                self._send_json({
+                    "ok": False,
+                    "code": "bad-json",
+                    "message": "source 只支持 example（示例星域）或 folder（用所选目录开始）",
+                }, 400)
+                return
+            if err or data is None:
+                self._send_json({"ok": False, "code": "invalid-config", "message": err or "生成配置失败"}, 400)
+                return
+            if source == "example":
+                ensure_example_dirs(data)   # 示例星域的占位目录（等价 初始化配置.cmd 的 mkdir 段）
+            ok, err2, code = save_config(data)
+            if not ok:
+                self._send_json({"ok": False, "code": code, "message": err2}, save_error_status(code))
+                return
+        log(f"config init: 首次创建 {CONFIG_PATH.name}（source={source}，{len(data.get('planets') or [])} 颗）")
+        self._send_json({
+            "ok": True,
+            "message": "已创建 planets.json：示例星域" if source == "example" else "已创建 planets.json：用你选的目录开始",
+            "config": data,
+        })
 
     def _handle_config_restore(self, payload: dict) -> None:
         """从 _backups 里挑一份备份覆盖当前 planets.json（先把当前文件另存 .corrupt-<ts>）。"""
@@ -3449,7 +3776,11 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--lan", action="store_true", help="允许同 Wi-Fi 手机用 6 位口令遥控访问：只看状态 + 叫电脑打开，不能改配置（默认关闭）")
+    parser.add_argument("--data-dir", default="", help="数据目录：planets.json / _backups / presets / tex / 统计都放这里（默认程序所在目录）")
+    parser.add_argument("--config", default="", help="单独指定配置文件路径（默认 数据目录/planets.json）")
     args = parser.parse_args()
+    if args.data_dir or args.config:
+        apply_data_paths(args.config, args.data_dir)
 
     ALLOWED_ORIGINS.update(
         {
@@ -3477,8 +3808,8 @@ def main() -> int:
         return 2
 
     if not CONFIG_PATH.exists():
-        log(f"找不到配置文件：{CONFIG_PATH}")
-        return 1
+        # 批 20 R4-23：配置缺失不再退出——服务照常起来，页面进「欢迎向导」创建第一份配置
+        log(f"还没有配置文件：{CONFIG_PATH}（打开页面后会进入首次启动向导）")
 
     global LAN_ENABLED, _auth_code
     bind_host = "127.0.0.1"
