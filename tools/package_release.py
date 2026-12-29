@@ -6,8 +6,8 @@
 Release 固定项（只打白名单，不碰本机私有数据）：
   launcher.py / index.html / solar-system.css / solar-system.js
   启动-太阳系.cmd / 初始化配置.cmd / README.md / LICENSE
-  planets.example.json / tools/check_version.py / tools/package_release.py
-  docs/*（存在才打，docs/demo.gif 不入包）
+  planets.example.json / CONTRIBUTING.md / SECURITY.md / CHANGELOG.md
+  tools/check_version.py / tools/package_release.py / docs/*（存在才打，docs/demo.gif 不入包）
 
 绝不入包：planets.json、_backups/、presets/、tex/、recent-opens.json、open-metrics.json、
           usage-events.json、demo/、tests/、.git/、dist/、docs/demo.gif
@@ -40,6 +40,9 @@ REQUIRED_FILES = (
     "planets.example.json",
 )
 OPTIONAL_FILES = (
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
     "tools/check_version.py",
     "tools/package_release.py",
 )
