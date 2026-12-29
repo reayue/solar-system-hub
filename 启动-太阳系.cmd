@@ -11,5 +11,5 @@ if errorlevel 1 (
   exit /b 1
 )
 
-python "启动器.py" %*
+python "launcher.py" %*
 pause
