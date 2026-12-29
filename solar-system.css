@@ -1958,6 +1958,65 @@ body.bh-world-open .drawer { display: none; }
 }
 .bh-blank[hidden] { display: none; }
 
+/* 批 20 R4-23：首次启动欢迎向导（没有 planets.json 时） */
+.welcome {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  background: rgba(4, 8, 18, .72);
+  overflow-y: auto;
+}
+.welcome[hidden] { display: none; }
+.welcome-card {
+  width: 100%;
+  max-width: 560px;
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: #0d1426;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, .55);
+}
+.welcome-card h2 { margin: 0; font-size: 18px; }
+.welcome-desc { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+.welcome-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.welcome-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--ink-3); }
+.welcome-pick { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--ink-2); }
+.welcome-pick-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.welcome-pick-row input {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink);
+  font: inherit;
+}
+.welcome-msg { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-3); overflow-wrap: anywhere; }
+.welcome-msg.is-err { color: #fca5a5; }
+.welcome-msg.is-ok { color: #86efac; }
+
+/* 批 20 R4-24：编辑表单里的「选择目录 / 选择文件」按钮、路径实时校验、快速模板 */
+.f-pick { display: flex; align-items: stretch; gap: 6px; min-width: 0; }
+.f-pick .input { flex: 1 1 auto; min-width: 0; }
+.f-pick-btn { flex: 0 0 auto; white-space: nowrap; }
+.path-check-hint.is-ok { color: #86efac; }
+.path-check-hint.is-err { color: #fca5a5; }
+.tpl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tpl-row .f-label { flex: 0 0 auto; }
+
+/* 批 20 R4-25：列表里的重复路径提示 + 面板工具行可换行 */
+.panel-tools { flex-wrap: wrap; }
+.dup-tag { border-color: rgba(251, 191, 36, .45); background: rgba(251, 191, 36, .12); color: #fcd34d; }
+
 @media (prefers-reduced-motion: reduce) {
   .bh-dock,
   .bh-art,
