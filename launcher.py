@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: MIT
-# SPDX-License-Identifier: MIT
 """
 太阳系本地启动器。
 
@@ -17,7 +16,7 @@
 手机端：python launcher.py --port 8799 --lan（同 Wi-Fi 手机打开 http://<电脑局域网IP>:8799/，输入窗口里的手机口令）
 数据位置：python launcher.py --data-dir D:\\solar-data（planets.json / _backups / presets / tex / 统计都在这里）；
           python launcher.py --config D:\\somewhere\\planets.json（只换配置文件路径）
-版本：APP_VERSION（v0.1.7，三段式 0.1.7）+ APP_BUILD（Build-261229.21，年份后两位+月+日.累计构建次数），与页面 solar-system.js 保持一致，
+版本：APP_VERSION（v0.1.7，三段式 0.1.7）+ APP_BUILD（Build-261230.22，年份后两位+月+日.累计构建次数），与页面 solar-system.js 保持一致，
 通过 GET /api/version 握手，版本不一致时页面顶部给出重启提示。
 """
 
@@ -64,7 +63,7 @@ USAGE_PATH = BASE / "usage-events.json"   # 批 19：本机使用度量（聚合
 PRESETS_DIR = BASE / "presets"
 TEX_DIR = BASE / "tex"
 APP_VERSION = "0.1.7"
-APP_BUILD = "Build-261229.21"
+APP_BUILD = "Build-261230.22"
 VERSION_TEXT = f"v{APP_VERSION} {APP_BUILD}"
 STARTED_AT = datetime.now().isoformat(timespec="seconds")
 DEFAULT_PORT = 8799
@@ -549,11 +548,16 @@ def path_check(raw: str, cfg: dict | None = None) -> dict:
     return out
 
 
+_pick_lock = threading.Lock()   # 批 22 B6：同一时间只允许一个原生选择框（拿到锁的 worker 结束时释放）
+
+
 def pick_dialog(kind: str, initial: str = "", timeout: float = 120.0) -> dict:
     """批 20 R4-24：tkinter 原生目录 / 文件选择框（独立线程 + 超时）。
 
     无图形环境 / tkinter 不可用 / 取消 → {ok: False, canceled, message}，前端回退手动输入。
     只在服务端本机回环调用（/api/pick-dir、/api/pick-file，手机端 403）。
+    批 22 B6：同时只弹一个框（_pick_lock 由 worker 结束 / 超时后迟到 / 出异常时释放），
+    超时后再点会直接告诉前端「选择框还开着」，不再叠出第二个 Tk 实例。
     """
     if os.name != "nt" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         return {"ok": False, "canceled": False, "message": "当前环境没有图形界面：请直接手动输入路径"}
@@ -562,6 +566,8 @@ def pick_dialog(kind: str, initial: str = "", timeout: float = 120.0) -> dict:
         from tkinter import filedialog
     except Exception as exc:   # pragma: no cover - 取决于本机 Python 是否带 tkinter
         return {"ok": False, "canceled": False, "message": f"tkinter 不可用（{exc}）：请直接手动输入路径"}
+    if not _pick_lock.acquire(blocking=False):
+        return {"ok": False, "canceled": False, "message": "选择框已经开着：请先在那个框里选好或取消，再点这里"}
     result: dict = {"ok": False, "canceled": False, "message": ""}
     start = initial.strip() if isinstance(initial, str) else ""
     if start:
@@ -573,32 +579,37 @@ def pick_dialog(kind: str, initial: str = "", timeout: float = 120.0) -> dict:
 
     def run() -> None:   # pragma: no cover - 真实弹窗在测试里被替换
         try:
-            root = tk.Tk()
-            root.withdraw()
             try:
-                root.attributes("-topmost", True)
-            except Exception:
-                pass
-            if kind == "dir":
-                chosen = filedialog.askdirectory(title="选择目录", initialdir=start or str(BASE))
-            else:
-                chosen = filedialog.askopenfilename(title="选择文件", initialdir=start or str(BASE))
-            root.destroy()
-            if chosen:
-                result["ok"] = True
-                result["path"] = str(Path(chosen))
-            else:
-                result["canceled"] = True
-                result["message"] = "已取消选择"
-        except Exception as exc:
-            result["message"] = f"打开选择框失败：{exc}"
+                root = tk.Tk()
+                root.withdraw()
+                try:
+                    root.attributes("-topmost", True)
+                except Exception:
+                    pass
+                if kind == "dir":
+                    chosen = filedialog.askdirectory(title="选择目录", initialdir=start or str(BASE))
+                else:
+                    chosen = filedialog.askopenfilename(title="选择文件", initialdir=start or str(BASE))
+                root.destroy()
+                if chosen:
+                    result["ok"] = True
+                    result["path"] = str(Path(chosen))
+                else:
+                    result["canceled"] = True
+                    result["message"] = "已取消选择"
+            except Exception as exc:
+                result["message"] = f"打开选择框失败：{exc}"
+        finally:
+            _pick_lock.release()   # 正常结束 / 超时后迟到 / 出异常都释放，锁不能漏
 
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
     worker.join(timeout)
     if worker.is_alive():
-        return {"ok": False, "canceled": False, "message": "选择框等待超时：请直接手动输入路径"}
+        return {"ok": False, "canceled": False, "message": "选择框等待超时：请直接手动输入路径（那个框还开着时不会叠出第二个）"}
     return result
+
+
 
 
 INIT_DEFAULT_TIERS = {
@@ -877,6 +888,19 @@ def runtime_for(planet: dict, cfg: dict) -> dict:
     return info
 
 
+_probe_pool_lock = threading.Lock()
+_probe_pool = None   # 批 22 P6：惰性创建的常驻探测线程池（缓存过期时不再每次新建 / 销毁线程）
+
+
+def _get_probe_pool():
+    """批 22 P6：复用同一个 ThreadPoolExecutor（max_workers = MAX_PROBE_WORKERS）。"""
+    global _probe_pool
+    with _probe_pool_lock:
+        if _probe_pool is None:
+            _probe_pool = ThreadPoolExecutor(max_workers=MAX_PROBE_WORKERS, thread_name_prefix="solar-probe")
+        return _probe_pool
+
+
 def all_runtime(cfg: dict, fresh: bool = False) -> dict:
     """所有行星的运行时状态：30 秒 TTL 缓存 + 多线程并行探测，避免串行等待。"""
     mtime = config_mtime()
@@ -892,7 +916,6 @@ def all_runtime(cfg: dict, fresh: bool = False) -> dict:
 
     planets = cfg.get("planets", [])
     if planets:
-        workers = max(1, min(MAX_PROBE_WORKERS, len(planets)))
         def _safe_runtime(planet) -> dict:
             # 单颗行星的配置异常（非法 URL / 端口等）只标成 error，不拖垮 /api/state 与 /api/status
             try:
@@ -902,8 +925,7 @@ def all_runtime(cfg: dict, fresh: bool = False) -> dict:
                 log(f"行星 {pid} 状态探测异常：{exc}")
                 return {"exists": None, "port": None, "up": None, "status": "error"}
 
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(_safe_runtime, planets))
+        results = list(_get_probe_pool().map(_safe_runtime, planets))   # 批 22 P6：复用常驻线程池
         data = {(p.get("id") if isinstance(p, dict) else "?"): rt for p, rt in zip(planets, results)}
     else:
         data = {}
@@ -1312,7 +1334,8 @@ def usage_clear() -> None:
         _usage_save_locked(_usage_state["enabled"], [], replace=True)
 
 
-def usage_set_enabled(on: bool) -> bool:
+def usage_set_enabled(on: bool) -> tuple[bool, bool]:
+    """开关使用统计；返回 (ok, 当前生效状态)。批 22 B5：写盘失败不清缓冲、状态不变、ok=False。"""
     global _usage_timer
     with _usage_lock:
         _usage_ensure_loaded_locked()
@@ -1320,10 +1343,11 @@ def usage_set_enabled(on: bool) -> bool:
         if _usage_timer is not None:
             _usage_timer.cancel()
             _usage_timer = None
-        _usage_save_locked(on, _usage_buffer)
+        if not _usage_save_locked(on, _usage_buffer):
+            return False, bool(_usage_state["enabled"])
         _usage_buffer.clear()
         _usage_state["enabled"] = on
-        return on
+        return True, on
 
 
 def usage_reset() -> None:
@@ -2195,19 +2219,42 @@ def _disk_rev() -> int | None:
 INTERNAL_ERROR_PAYLOAD = {"ok": False, "code": "internal", "message": "服务器内部错误：详情见启动器窗口日志"}
 
 
+_backups_cache_lock = threading.Lock()
+_backups_cache: dict = {}   # 批 22 P5：name → (mtime_ns, size, 摘要)；文件没变就不重读 JSON
+
+
 def config_backups(limit: int = 20) -> list:
-    """列出 _backups 里可恢复的配置备份（新 → 旧；只回文件名，不回本机路径）。"""
+    """列出 _backups 里可恢复的配置备份（新 → 旧；只回文件名，不回本机路径）。
+
+    批 22 P5：摘要按 (mtime_ns, size) 缓存——配置坏的时候不再每次把 20 份备份全文读一遍。
+    """
     items: list = []
+    rows: list = []
     try:
-        files = sorted(BACKUP_DIR.glob("planets.*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for f in BACKUP_DIR.glob("planets.*.json"):
+            try:
+                rows.append((f.stat(), f))
+            except OSError:
+                continue
     except OSError:
-        files = []
-    for f in files[:limit]:
+        rows = []
+    rows.sort(key=lambda r: r[0].st_mtime, reverse=True)
+    seen: set = set()
+    for st, f in rows[:limit]:
+        seen.add(str(f))
+        with _backups_cache_lock:
+            hit = _backups_cache.get(str(f))
+        if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            cached = hit[2]
+            item = dict(cached)
+            item["names"] = list(cached.get("names") or [])
+            items.append(item)
+            continue
         item = {"name": f.name, "time": "", "bytes": 0, "planets": 0, "parseable": False, "title": "", "names": []}
         try:
             raw = f.read_bytes()
             item["bytes"] = len(raw)
-            item["time"] = datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            item["time"] = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
             data = json.loads(raw.decode("utf-8"))
             if isinstance(data, dict) and isinstance(data.get("planets"), list):
                 item["parseable"] = True
@@ -2217,7 +2264,12 @@ def config_backups(limit: int = 20) -> list:
                 item["names"] = [str(p.get("name") or p.get("id")) for p in data["planets"][:8] if isinstance(p, dict)]
         except (OSError, ValueError, UnicodeDecodeError):
             pass
+        with _backups_cache_lock:
+            _backups_cache[str(f)] = (st.st_mtime_ns, st.st_size, item)
         items.append(item)
+    with _backups_cache_lock:   # 清掉已不存在的备份（保留缓存不膨胀）
+        for name in [n for n in _backups_cache if n not in seen]:
+            _backups_cache.pop(name, None)
     return items
 
 
@@ -2439,21 +2491,33 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":   # 批 22 B1：HEAD 只发头
+            self.wfile.write(body)
 
     def _send_static(self, filename: str, ctype: str) -> None:
         path = BASE / filename
         try:
+            st = path.stat()
             data = cached_file_bytes(path)   # 按 mtime 缓存，不重复读整文件
         except OSError:
             self._send_json({"ok": False, "message": f"静态文件不存在：{filename}"}, 404)
             return
+        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'   # 批 22 P1：mtime_ns + size 派生 ETag
+        inm = self.headers.get("If-None-Match") or ""
+        if etag in [t.strip() for t in inm.split(",")]:
+            self.send_response(304)   # 没改过 → 只回头，不重下 400KB 的 JS/CSS
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-cache")   # 每次带 If-None-Match 复核：改了文件立刻拿到新的
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":   # 批 22 B1：HEAD 只发头
+            self.wfile.write(data)
 
     def _send_texture_file(self, path: str) -> bool:
         """同源只读贴图 tex/<id>.<png|jpg|webp>；no-store 保证同名覆盖后立刻拿到新图。"""
@@ -2473,7 +2537,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":   # 批 22 B1：HEAD 只发头
+            self.wfile.write(data)
         return True
 
     def _read_json(self, limit: int = JSON_BODY_LIMIT) -> dict:
@@ -2496,7 +2561,7 @@ class Handler(BaseHTTPRequestHandler):
             raise BodyError(400, "bad-json", "请求体必须是 JSON 对象（{ ... }）")
         return data
 
-    def _state_payload(self, cfg: dict, remote: bool = False, fresh: bool = False) -> dict:
+    def _state_payload(self, cfg: dict, remote: bool = False, fresh: bool = False, lite: bool = False) -> dict:
         if remote:
             # 手机端按角色裁剪——runtime 状态枚举、jobs 去 message、recent 只留名称/时间/耗时、不下发 metrics
             runtime = all_runtime(cfg, fresh)
@@ -2508,15 +2573,22 @@ class Handler(BaseHTTPRequestHandler):
                 "remoteAllow": remote_allow_ids(cfg),
                 "now": datetime.now().isoformat(timespec="seconds"),
             }
-        return {
+        payload = {
             "runtime": all_runtime(cfg, fresh),
             "jobs": job_snapshot(),
             "recent": load_recent(),
-            "metrics": load_metrics(),
             "preset": str(cfg.get("preset") or ""),
             "remote": False,
             "now": datetime.now().isoformat(timespec="seconds"),
         }
+        if not lite:
+            # 批 22 P3：15 秒轮询带 ?lite=1 时省掉全量 metrics（前端每 60 秒单独拉一次完整版）
+            payload["metrics"] = load_metrics()
+        return payload
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        """批 22 B1：HEAD 与 GET 同路由、只发响应头不发正文（curl -I / 探活 / 预取代理用）。"""
+        self.do_GET()
 
     def do_GET(self) -> None:  # noqa: N802
         try:
@@ -2601,8 +2673,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/status":
             # 默认吃 30 秒缓存；页面「刷新状态」按钮带 ?fresh=1 才强制重新探测端口
-            fresh = "1" in urllib.parse.parse_qs(parsed.query).get("fresh", [])
-            self._send_json(self._state_payload(load_config(), self.remote, fresh))
+            # 批 22 P3：?lite=1 时不回全量 metrics（轮询省解析，前端每分钟主动拉一次完整版）
+            qs = urllib.parse.parse_qs(parsed.query)
+            fresh = "1" in qs.get("fresh", [])
+            lite = "1" in qs.get("lite", [])
+            self._send_json(self._state_payload(load_config(), self.remote, fresh, lite=lite))
             return
         if path == "/api/presets":
             if self.remote:
@@ -2679,6 +2754,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/presets/preview",
             "/api/presets/apply",
             "/api/config/restore",
+            "/api/config/discard",
             "/api/usage/event",
             "/api/usage/clear",
             "/api/usage/config",
@@ -2742,7 +2818,16 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(payload.get("enabled"), bool):
                 self._send_json({"ok": False, "message": "enabled 必须是 true / false"}, 400)
                 return
-            on = usage_set_enabled(payload.get("enabled"))
+            ok, on = usage_set_enabled(payload.get("enabled"))
+            if not ok:
+                # 批 22 B5：写盘失败 → 明确回失败（缓冲里的事件保留，不算关掉）
+                self._send_json({
+                    "ok": False,
+                    "code": "write-failed",
+                    "enabled": on,
+                    "message": "使用统计开关没有保存（写盘失败）；已有事件还在缓冲里，请稍后重试",
+                }, 500)
+                return
             self._send_json({
                 "ok": True,
                 "enabled": on,
@@ -2752,6 +2837,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config/init":
             # 批 20 R4-23：首次启动创建 planets.json（配置不存在时才允许，不覆盖已有配置）
             self._handle_config_init(payload)
+            return
+        if path == "/api/config/discard":
+            # 批 22 B2：坏配置另存 .corrupt-<ts> 后移除（恢复面板没备份时的出口 → 欢迎向导）
+            self._handle_config_discard(payload)
             return
         if path in ("/api/pick-dir", "/api/pick-file"):
             # 批 20 R4-24：tkinter 原生选择框（本机 only；手机端已在 REMOTE_POST_ALLOWED 处 403）
@@ -2994,17 +3083,51 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "code": "invalid-config", "message": err or "生成配置失败"}, 400)
                 return
             if source == "example":
-                ensure_example_dirs(data)   # 示例星域的占位目录（等价 初始化配置.cmd 的 mkdir 段）
+                # 批 22 B3：示例星域的 root 落在配置所在的数据目录（--data-dir 时不再把 demo/* 建到程序目录）
+                data["root"] = str(CONFIG_PATH.parent)
             ok, err2, code = save_config(data)
             if not ok:
                 self._send_json({"ok": False, "code": code, "message": err2}, save_error_status(code))
                 return
+            if source == "example":
+                # 批 22 B4：保存成功后再建占位目录（保存失败时不留空 demo/）
+                ensure_example_dirs(data)
         log(f"config init: 首次创建 {CONFIG_PATH.name}（source={source}，{len(data.get('planets') or [])} 颗）")
         self._send_json({
             "ok": True,
             "message": "已创建 planets.json：示例星域" if source == "example" else "已创建 planets.json：用你选的目录开始",
             "config": data,
         })
+
+    def _handle_config_discard(self, payload: dict) -> None:
+        """批 22 B2：把读不出来的 planets.json 另存 .corrupt-<ts> 后移除，让页面回到首次启动欢迎向导。"""
+        if payload.get("confirm") is not True:
+            self._send_json({
+                "ok": False,
+                "code": "confirm-required",
+                "message": "会移除当前 planets.json（先另存一份 planets.json.corrupt-…）：请带 confirm: true 确认",
+            }, 400)
+            return
+        with _config_lock:
+            if not CONFIG_PATH.exists():
+                self._send_json({"ok": True, "message": "没有 planets.json：刷新页面就会进入首次启动向导", "kept": ""})
+                return
+            kept = ""
+            try:
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                target = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.corrupt-{stamp}")
+                n = 1
+                while target.exists():
+                    target = CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.corrupt-{stamp}-{n}")
+                    n += 1
+                shutil.copy2(CONFIG_PATH, target)
+                kept = target.name
+                CONFIG_PATH.unlink()
+            except OSError as exc:
+                self._send_json({"ok": False, "message": f"另存 / 移除失败，原文件没动：{exc}"}, 500)
+                return
+        log(f"config discard: 已另存 {kept} 并移除 {CONFIG_PATH.name}")
+        self._send_json({"ok": True, "message": f"已把坏文件另存为 {kept}：刷新页面后用欢迎向导重新开始", "kept": kept})
 
     def _handle_config_restore(self, payload: dict) -> None:
         """从 _backups 里挑一份备份覆盖当前 planets.json（先把当前文件另存 .corrupt-<ts>）。"""
