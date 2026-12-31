@@ -4,7 +4,7 @@
 
   var NS = 'http://www.w3.org/2000/svg';
   var APP_VERSION = '0.1.7';
-  var APP_BUILD = 'Build-261229.21';
+  var APP_BUILD = 'Build-261230.22';
   var VERSION_LABEL = 'v' + APP_VERSION + ' ' + APP_BUILD;
   var CX = 500;
   var CY = 500;
@@ -49,6 +49,7 @@
     jobs: {},
     recent: [],
     metrics: [],
+    metricsAt: 0,            // 批 22 P3：上次拿到全量 metrics 的时间（轮询期间每分钟补拉一次）
     fixedR: new Map(),
     selected: null,
     gravity: false,
@@ -4257,6 +4258,13 @@
       }
       return baseIdx[a.id] - baseIdx[b.id];
     });
+    // 批 22 P4：DOM 里已经是这个顺序就不重排（每敲一个字母都省掉整表 appendChild）
+    var same = rowsEl.children.length === sorted.length;
+    for (var si = 0; same && si < sorted.length; si++) {
+      var curRef = state.rows.get(sorted[si].id);
+      if (!curRef || rowsEl.children[si] !== curRef.tr) same = false;
+    }
+    if (same) return;
     var frag = document.createDocumentFragment();
     sorted.forEach(function (p) {
       var ref = state.rows.get(p.id);
@@ -4421,17 +4429,29 @@
 
   /* 批 19 R4-21：本机使用度量埋点 —— 只上报聚合字段（来源 / 有无结果 / 计数 / 模式 / 抽屉类型），
      不上报搜索词、路径与任何业务文本；手机端页面不上报（手机端动作由启动器记 remote），失败静默 */
-  function usageSend(ev) {
-    if (!ev || !ev.kind || state.remote) return;
-    if (state.usageEnabled === false) return;
+  var usageQueue = [];
+  var usageTimer = 0;
+  /* 批 22 P2：攒 1.5 秒或满 10 条再发一次（后端一次最多收 50 条）；页面隐藏 / 离开时冲掉 */
+  function usageFlush() {
+    if (usageTimer) { clearTimeout(usageTimer); usageTimer = 0; }
+    if (!usageQueue.length) return;
+    if (state.remote || state.usageEnabled === false) { usageQueue.length = 0; return; }
+    var batch = usageQueue.splice(0, 50);
     try {
       fetch('/api/usage/event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ events: [ev] }),
+        body: JSON.stringify({ events: batch }),
         keepalive: true
       }).catch(function () { /* 统计失败不影响主流程 */ });
     } catch (e) { /* 忽略 */ }
+  }
+  function usageSend(ev) {
+    if (!ev || !ev.kind || state.remote) return;
+    if (state.usageEnabled === false) return;
+    usageQueue.push(ev);
+    if (usageQueue.length >= 10) { usageFlush(); return; }
+    if (!usageTimer) usageTimer = setTimeout(usageFlush, 1500);
   }
 
   /* toast 可带一个动作按钮（如「撤销」，8 秒） */
@@ -4593,7 +4613,9 @@
     } else if (state.refreshing) {
       return state.refreshing;
     }
-    var req = requestJson('/api/status' + (fresh ? '?fresh=1' : ''), { cache: 'no-store' }, 6000)
+    // 批 22 P3：平时轮询带 ?lite=1（不回全量 metrics），每 60 秒或手动刷新时拉一次完整版
+    var wantMetrics = fresh || !state.metricsAt || (Date.now() - state.metricsAt > 60000);
+    var req = requestJson('/api/status' + (fresh ? '?fresh=1' : (wantMetrics ? '?metrics=1' : '?lite=1')), { cache: 'no-store' }, 6000)
       .then(function (env) {
         if (env.data && env.data.authRequired) { showGate(); return null; }
         if (!env.ok) {
@@ -4610,7 +4632,7 @@
         state.runtime = data.runtime || {};
         state.jobs = data.jobs || {};
         state.recent = data.recent || [];
-        if (data.metrics) state.metrics = data.metrics;
+        if (data.metrics) { state.metrics = data.metrics; state.metricsAt = Date.now(); }   // 批 22 P3
         if (data.remoteAllow) state.remoteAllow = data.remoteAllow;
         var sig = JSON.stringify([state.runtime, state.jobs, state.recent]);
         // 状态没变就跳过整批 DOM 写（配置 / 选中 / 搜索变了时那些函数自己会重画），只需清掉过期标记
@@ -7236,6 +7258,9 @@
       ev.returnValue = '';
     });
 
+    // 批 22 P2：离开页面 / 标签页隐藏时把攒着的使用统计发掉（keepalive）
+    window.addEventListener('pagehide', usageFlush);
+
     stage.addEventListener('pointermove', function (ev) {
       if (ev.pointerType === 'touch') return;
       if (state.tipFor) placeTip(ev.clientX, ev.clientY);
@@ -7248,7 +7273,7 @@
         if (document.hidden) pvStopLoop(); else pvStartLoop();
         return;
       }
-      if (document.hidden) stopLoop();
+      if (document.hidden) { usageFlush(); stopLoop(); }
       else startLoop();
     });
 
@@ -7403,6 +7428,7 @@
     state.jobs = jobs || {};
     state.recent = recent || [];
     state.metrics = metrics || [];
+    state.metricsAt = Date.now();   // 批 22 P3：/api/state 拿到的是全量 metrics
     state.selected = null;
     applyConfig(cfg);
     startLoop();
@@ -7492,6 +7518,16 @@
     var items = backups || [];
     for (var i = 0; i < items.length; i++) listEl.appendChild(cfgRecoveryRow(items[i]));
     if (emptyEl) emptyEl.hidden = items.length > 0;
+    // 批 22 B2：只留「重新读取 / 刷新页面」是死路——没有备份时给出「另存坏文件后重新开始」
+    var startOver = $('cfg-recovery-startover');
+    if (startOver) {
+      startOver.hidden = items.length > 0;
+      if (!items.length) {
+        startOver.disabled = false;
+        startOver.setAttribute('data-armed', '0');
+        startOver.textContent = '把这份坏文件另存一份，用欢迎向导重新开始';
+      }
+    }
   }
 
   function bindCfgRecoveryOnce() {
@@ -7510,6 +7546,32 @@
     }
     var reloadBtn = $('cfg-recovery-reload');
     if (reloadBtn) reloadBtn.addEventListener('click', function () { location.reload(); });
+    // 批 22 B2：坏配置且没有备份时的出口——先就地二次确认，再 POST /api/config/discard（另存 .corrupt-… 后移除）
+    var startOver = $('cfg-recovery-startover');
+    if (startOver) {
+      startOver.addEventListener('click', function () {
+        if (startOver.getAttribute('data-armed') !== '1') {
+          startOver.setAttribute('data-armed', '1');
+          startOver.textContent = '再点一次确认：另存坏文件并重新开始';
+          return;
+        }
+        startOver.disabled = true;
+        postJson('/api/config/discard', { confirm: true }, 10000).then(function (data) {
+          if (!data || !data.ok) {
+            startOver.disabled = false;
+            startOver.setAttribute('data-armed', '0');
+            toast((data && data.message) || '另存坏文件失败', 3600);
+            return;
+          }
+          toast(data.message || '已另存坏文件，正在进入欢迎向导…', 2600);
+          setTimeout(function () { location.reload(); }, 500);
+        }).catch(function () {
+          startOver.disabled = false;
+          startOver.setAttribute('data-armed', '0');
+          toast('连不上启动器：请确认「启动-太阳系.cmd」的窗口还开着', 3600);
+        });
+      });
+    }
   }
 
   /* 批 20 R4-23：首次启动空状态引导——没有 planets.json 时用示例星域或自选目录创建（确认才写盘） */
