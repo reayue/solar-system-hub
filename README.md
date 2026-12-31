@@ -224,6 +224,8 @@ node --check solar-system.js
 
 界面交互按 `tests/web-smoke/手测清单.md` 手测。发行打包用 `python tools/package_release.py`（生成便携 ZIP + SHA-256 到 `dist/`）。
 
+发行包只装运行必需的文件，另带 `README.md`、`LICENSE`、`SECURITY.md`、`CHANGELOG.md`；截图与演示动图、测试、协作文档（`CONTRIBUTING.md`、`tests/`、`.github/`、`tools/`）只在仓库里，不进下载包（Release 页的 Source code 压缩包也一样，贡献者请 clone 仓库）。
+
 ## English
 
 A local-first launcher for Windows. Every folder, file, Obsidian vault or local service becomes a planet orbiting the sun: hover to see its state, click to open it (a local service is started for you if it isn't running), press `/` to search.
