@@ -104,7 +104,9 @@ class UsageStoreTest(LauncherTestCase):
         self.assertEqual([e["search"]["count"] for e in events], [3, 4, 5, 6, 7])
 
     def test_disabled_writes_nothing(self) -> None:
-        self.assertFalse(self.mod.usage_set_enabled(False))
+        ok, enabled = self.mod.usage_set_enabled(False)   # 批 22 B5：返回 (ok, 生效状态)
+        self.assertTrue(ok)
+        self.assertFalse(enabled)
         self.assertFalse(self.mod.usage_enabled())
         before = self.mod.USAGE_PATH.read_text(encoding="utf-8")
         self.assertFalse(self.mod.usage_record({"kind": "open", "open": {"kid": "sun", "result": "ok", "ms": 1}}))
@@ -116,7 +118,9 @@ class UsageStoreTest(LauncherTestCase):
         self.assertEqual(json.loads(before)["events"], [])
         self.assertFalse(json.loads(before)["enabled"])
 
-        self.assertTrue(self.mod.usage_set_enabled(True))
+        ok, enabled = self.mod.usage_set_enabled(True)
+        self.assertTrue(ok)
+        self.assertTrue(enabled)
         self.assertTrue(self.mod.usage_enabled())
         self.assertTrue(self.mod.usage_record({"kind": "open", "open": {"kid": "sun", "result": "ok", "ms": 7}}))
         self.assertEqual(len(self.mod.usage_events()["events"]), 1)
