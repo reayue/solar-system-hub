@@ -406,8 +406,8 @@ class Batch20FrontendTest(unittest.TestCase):
 
     def test_versions_bumped_to_0_1_7(self) -> None:
         self.assertIn("APP_VERSION = '0.1.7'", self.js)
-        self.assertIn("APP_BUILD = 'Build-261229.21'", self.js)
-        self.assertEqual(self.html.count("v0.1.7 Build-261229.21"), 2)
+        self.assertIn("APP_BUILD = 'Build-261230.22'", self.js)
+        self.assertEqual(self.html.count("v0.1.7 Build-261230.22"), 2)
 
 
 class Batch21CollabTest(unittest.TestCase):
