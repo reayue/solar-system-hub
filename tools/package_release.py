@@ -47,7 +47,8 @@ OPTIONAL_FILES = (
     "tools/package_release.py",
 )
 OPTIONAL_DIRS = ("docs",)
-EXCLUDE_NAMES = {"planets.json", "recent-opens.json", "open-metrics.json", "usage-events.json", "demo.gif"}
+EXCLUDE_NAMES = {"planets.json", "recent-opens.json", "open-metrics.json", "usage-events.json"}
+EXCLUDE_RELPATHS = {"docs/demo.gif"}   # 批 22 B4 旁注：README 演示动图不进便携包（与发布副本一致）
 EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".tmp", ".lock")
 
 
@@ -81,6 +82,8 @@ def collect_files(root: Path) -> tuple[list[Path], list[str]]:
             if not p.is_file():
                 continue
             if p.name in EXCLUDE_NAMES or p.name.endswith(EXCLUDE_SUFFIXES):
+                continue
+            if p.relative_to(root).as_posix() in EXCLUDE_RELPATHS:
                 continue
             if p.parent.name == "__pycache__":
                 continue
