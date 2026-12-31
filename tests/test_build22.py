@@ -5,7 +5,7 @@
 - B1：HEAD 与 GET 同路由、只发响应头不发正文
 - B2：POST /api/config/discard（坏配置另存 .corrupt-… 后移除；必须 confirm；本机 only）+ 恢复面板出口按钮
 - B3：init example 把 root 写到数据目录（--data-dir 时占位目录不再建到程序目录）
-- B4：init example 保存失败时不留空 demo/；打包脚本排除 docs/demo.gif
+- B4：init example 保存失败时不留空 demo/；发行包只打白名单（docs/ 与开源套件不进包）
 - B5：usage_set_enabled 写盘失败不清缓冲、接口回 ok:false / 500
 - B6：pick_dialog 同一时间只允许一个选择框
 - P1：静态文件 ETag → If-None-Match 命中 304；文件改过 → 重新 200
@@ -164,10 +164,20 @@ class ExampleInitFixTest(LauncherTestCase):
             self.assertFalse(data["ok"])
         self.assertFalse((self.tmp / "demo").exists(), "保存失败不应留下空 demo/")
 
-    def test_package_release_excludes_demo_gif(self) -> None:
+    def test_package_release_only_whitelists_runtime_files(self) -> None:
+        """docs/ 与开源套件（CONTRIBUTING.md、tests/、tools/、.github/）整个不进发行包。
+
+        B4 原本只排除 docs/demo.gif；后续按用户口径改成「发行包不放 docs、不放开源套件」，
+        于是目录扫描与逐条排除（OPTIONAL_DIRS / EXCLUDE_RELPATHS / EXCLUDE_NAMES）都撤掉，只留白名单。
+        """
         src = (ROOT / "tools" / "package_release.py").read_text(encoding="utf-8")
-        self.assertIn('EXCLUDE_RELPATHS = {"docs/demo.gif"}', src)
-        self.assertIn("EXCLUDE_RELPATHS", src.split("def collect_files")[1])
+        self.assertNotIn("OPTIONAL_DIRS", src)
+        self.assertNotIn("EXCLUDE_RELPATHS", src)
+        self.assertNotIn("EXCLUDE_NAMES", src)
+        head = src.split('OPTIONAL_FILES', 1)[1].split(')', 1)[0]
+        self.assertIn('SECURITY.md', head)
+        self.assertIn('CHANGELOG.md', head)
+        self.assertNotIn('"docs"', src)
 
 
 class UsageToggleFixTest(LauncherTestCase):
