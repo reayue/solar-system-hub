@@ -6,11 +6,11 @@
 Release 固定项（只打白名单，不碰本机私有数据）：
   launcher.py / index.html / solar-system.css / solar-system.js
   启动-太阳系.cmd / 初始化配置.cmd / README.md / LICENSE
-  planets.example.json / CONTRIBUTING.md / SECURITY.md / CHANGELOG.md
-  tools/check_version.py / tools/package_release.py / docs/*（存在才打，docs/demo.gif 不入包）
+  planets.example.json / SECURITY.md / CHANGELOG.md（存在才打）
 
-绝不入包：planets.json、_backups/、presets/、tex/、recent-opens.json、open-metrics.json、
-          usage-events.json、demo/、tests/、.git/、dist/、docs/demo.gif
+绝不入包：docs/（截图与演示动图）、CONTRIBUTING.md、tests/、.github/、tools/（开源套件不进发行包），
+          以及 planets.json、_backups/、presets/、tex/、recent-opens.json、open-metrics.json、
+          usage-events.json、demo/、.git/、dist/
 
 用法：
   python tools/package_release.py                 # 产物写到 <项目根>/dist/
@@ -39,17 +39,12 @@ REQUIRED_FILES = (
     "LICENSE",
     "planets.example.json",
 )
+# 只打白名单：没有目录扫描，所以 docs/、tests/、.github/、tools/、CONTRIBUTING.md
+# 这些开源套件与私有数据（planets.json、_backups/…）天然不会入包。
 OPTIONAL_FILES = (
-    "CONTRIBUTING.md",
     "SECURITY.md",
     "CHANGELOG.md",
-    "tools/check_version.py",
-    "tools/package_release.py",
 )
-OPTIONAL_DIRS = ("docs",)
-EXCLUDE_NAMES = {"planets.json", "recent-opens.json", "open-metrics.json", "usage-events.json"}
-EXCLUDE_RELPATHS = {"docs/demo.gif"}   # 批 22 B4 旁注：README 演示动图不进便携包（与发布副本一致）
-EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".tmp", ".lock")
 
 
 def read_version(root: Path) -> str:
@@ -73,20 +68,6 @@ def collect_files(root: Path) -> tuple[list[Path], list[str]]:
     for rel in OPTIONAL_FILES:
         p = root / rel
         if p.is_file():
-            files.append(p)
-    for d in OPTIONAL_DIRS:
-        folder = root / d
-        if not folder.is_dir():
-            continue
-        for p in sorted(folder.rglob("*")):
-            if not p.is_file():
-                continue
-            if p.name in EXCLUDE_NAMES or p.name.endswith(EXCLUDE_SUFFIXES):
-                continue
-            if p.relative_to(root).as_posix() in EXCLUDE_RELPATHS:
-                continue
-            if p.parent.name == "__pycache__":
-                continue
             files.append(p)
     return files, missing
 
