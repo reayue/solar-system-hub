@@ -33,8 +33,9 @@
     <p class="cfg-recovery-msg" id="cfg-recovery-msg" role="alert"></p>
     <p class="cfg-recovery-hint">下面是从 _backups 里找到的最近备份。恢复会先把你现在这份文件另存一份（planets.json.corrupt-…），不会丢。</p>
     <div class="cfg-recovery-list" id="cfg-recovery-list"></div>
-    <p class="cfg-recovery-empty" id="cfg-recovery-empty" hidden>没有找到可恢复的备份。</p>
+    <p class="cfg-recovery-empty" id="cfg-recovery-empty" hidden>没有找到可恢复的备份。可以点下面的「把这份坏文件另存一份，用欢迎向导重新开始」（坏文件会留成 planets.json.corrupt-…，不会丢），也可以自己删掉 planets.json 后刷新页面。</p>
     <div class="cfg-recovery-actions">
+      <button type="button" class="btn" id="cfg-recovery-startover" hidden>把这份坏文件另存一份，用欢迎向导重新开始</button>
       <button type="button" class="btn" id="cfg-recovery-refresh">重新读取备份列表</button>
       <button type="button" class="btn" id="cfg-recovery-reload">刷新页面</button>
     </div>
@@ -77,7 +78,7 @@
         <span class="led" aria-hidden="true"></span>
         <span class="txt" id="launcher-text">启动器连接中…</span>
       </span>
-      <span class="app-ver" id="app-ver" title="页面版本">v0.1.7 Build-261229.21</span>
+      <span class="app-ver" id="app-ver" title="页面版本">v0.1.7 Build-261230.22</span>
       <label class="switch" for="chk-gravity">
         <input type="checkbox" id="chk-gravity">
         <span>引力线</span>
@@ -110,7 +111,7 @@
         <button type="button" class="btn" id="more-refresh">刷新状态</button>
         <button type="button" class="btn" id="more-list">列表与搜索</button>
         <button type="button" class="btn" id="more-narrow" aria-pressed="false">全屏列表</button>
-        <p class="more-ver" id="more-ver">v0.1.7 Build-261229.21</p>
+        <p class="more-ver" id="more-ver">v0.1.7 Build-261230.22</p>
       </div>
     </div>
   </header>
