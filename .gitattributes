@@ -1,0 +1,9 @@
+# 发行 / 下载包（git archive 与 GitHub Release 页的「Source code」压缩包）只保留运行所需文件：
+# 截图与演示动图、测试、开源协作套件都留在仓库首页展示，不进下载包。贡献者请 clone 仓库。
+docs/ export-ignore
+tests/ export-ignore
+tools/ export-ignore
+.github/ export-ignore
+CONTRIBUTING.md export-ignore
+.gitignore export-ignore
+.gitattributes export-ignore
